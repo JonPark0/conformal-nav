@@ -112,3 +112,17 @@ def test_load_ros_map(tmp_path):
         "negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n")
     m = load_ros_map(str(tmp_path / "m.yaml"))
     assert np.array_equal(m.occ, occ)
+
+
+def test_baselines_run_and_metrics():
+    from conformal_nav.baselines import astar, metrics, smooth, theta_star
+    from scipy import ndimage
+    raw = room([("rect", (3.5, 1.4, 4.5, 2.6))])
+    m = GridMap(raw, RES)
+    rd = ndimage.distance_transform_edt(~raw) * RES
+    pa, pt = astar(m, A, B), theta_star(m, A, B)
+    ps = smooth(pa, m)
+    for p in (pa, ps, pt):
+        assert p is not None and p[0] == A and p[-1] == B
+        assert metrics(p, rd, m)["min_clear"] > 0
+    assert metrics(pt, rd, m)["length"] <= metrics(pa, rd, m)["length"] + 1e-9
