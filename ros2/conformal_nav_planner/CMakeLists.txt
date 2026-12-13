@@ -56,8 +56,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_core test/test_core.cpp)
   target_link_libraries(test_core conformal_nav_core)
   # pluginlib looks the plugin up in the ament index of the install space
+  # ROS logs into the build tree (CI runners may have no writable HOME)
   ament_add_gtest(test_plugin test/test_plugin.cpp
-    APPEND_ENV AMENT_PREFIX_PATH=${CMAKE_INSTALL_PREFIX})
+    APPEND_ENV AMENT_PREFIX_PATH=${CMAKE_INSTALL_PREFIX}
+    ENV ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_log)
   target_link_libraries(test_plugin ${PROJECT_NAME})
 endif()
 
