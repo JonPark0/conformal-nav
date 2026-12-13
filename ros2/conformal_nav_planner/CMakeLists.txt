@@ -21,7 +21,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 
 # ROS-free core (polygons, panel field, streamline tracer, planner)
-add_library(conformal_nav_core STATIC src/core.cpp)
+add_library(conformal_nav_core STATIC src/core.cpp src/shorten.cpp)
 set_target_properties(conformal_nav_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(conformal_nav_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

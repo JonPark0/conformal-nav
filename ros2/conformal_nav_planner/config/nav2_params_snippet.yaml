@@ -11,6 +11,7 @@ planner_server:
       corridor: 0.25            # holes within this band of A-B (fraction of |AB|) get a circulation
       tune_exit: true           # also search the exit angle at the start
       refine: true
+      shorten_clearance: 0.2    # tighten the streamline in its homotopy class, keeping >= this (m); 0: off
       lethal_cost: 253          # costmap cost >= this is an obstacle (253 = inscribed)
       allow_unknown: true
       window_margin: 3.0        # plan in a window around start/goal (m); <= 0: whole costmap

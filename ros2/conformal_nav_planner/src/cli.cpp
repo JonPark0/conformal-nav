@@ -1,4 +1,4 @@
-// conformal_nav_cli GRID.txt ax ay bx by
+// conformal_nav_cli GRID.txt ax ay bx by [shorten_clearance]
 // GRID.txt: "W H res origin_x origin_y" then H rows (row i along +y) of W 0/1 values.
 // Prints "ok length clearance n_candidates ms" and the path (x y per line).
 #include <chrono>
@@ -31,7 +31,9 @@ int main(int argc, char ** argv)
   conformal_nav::cd A(std::atof(argv[2]), std::atof(argv[3]));
   conformal_nav::cd B(std::atof(argv[4]), std::atof(argv[5]));
   auto t0 = std::chrono::steady_clock::now();
-  auto c = conformal_nav::PanelPlanner().plan(g, A, B);
+  conformal_nav::PlannerParams prm;
+  prm.shorten = argc > 6 ? std::atof(argv[6]) : 0.0;
+  auto c = conformal_nav::PanelPlanner(prm).plan(g, A, B);
   double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   const auto & best = c.front();
   std::printf("%d %.6f %.6f %zu %.3f\n", best.ok ? 1 : 0, best.length, best.clearance, c.size(), ms);

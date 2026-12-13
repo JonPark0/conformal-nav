@@ -141,3 +141,60 @@ TEST(Core, Densify)
   EXPECT_NEAR(std::abs(q.back() - p.back()), 0.0, 1e-12);
   for (const cd & z : q) {EXPECT_NEAR(z.imag(), std::sin(z.real()), 2e-3);}
 }
+
+TEST(Shorten, SdfSignAndGradient)
+{
+  Grid g = room();
+  conformal_nav::SDF sdf(g);
+  cd gr;
+  EXPECT_LT(sdf.eval(cd(4.0, 2.0)), -0.4);
+  EXPECT_NEAR(sdf.eval(cd(4.0, 3.0), &gr), 0.4, 0.06);
+  EXPECT_GT(gr.imag(), 0.8);
+  EXPECT_NEAR(sdf.eval(cd(2.0, 2.0)), 1.375, 0.06);   // 1.4 m to the disk edge / walls: min
+}
+
+TEST(Shorten, RoomShorterSameSideClear)
+{
+  Grid g = room();
+  conformal_nav::PlannerParams p;
+  p.shorten = 0.2;
+  auto c = PanelPlanner(p).plan(g, A, B);
+  const auto & best = c.front();
+  ASSERT_TRUE(best.ok);
+  ASSERT_FALSE(best.stream.empty());
+  EXPECT_LT(conformal_nav::path_length(best.path), conformal_nav::path_length(best.stream));
+  EXPECT_EQ(y_at(best.path, 4.0) > 2.0, y_at(best.stream, 4.0) > 2.0);
+  conformal_nav::SDF sdf(g);
+  for (const cd & z : conformal_nav::resample(best.path, 0.01)) {
+    if (std::abs(z - A) > 0.5 && std::abs(z - B) > 0.5) {EXPECT_GT(sdf.eval(z), 0.2 - 0.1);}
+  }
+}
+
+TEST(Shorten, NeverCrossesThinWall)
+{
+  Grid g;
+  g.res = 0.05;
+  g.W = 160;
+  g.H = 80;
+  g.occ.assign(g.W * g.H, 0);
+  for (int i = 0; i < g.H; ++i) {
+    for (int j = 0; j < g.W; ++j) {
+      bool wall = i < 2 || j < 2 || i >= g.H - 2 || j >= g.W - 2 || (i >= 10 && j >= 78 && j < 82);
+      g.occ[i * g.W + j] = wall;
+    }
+  }
+  std::vector<cd> u;
+  for (int k = 0; k < 400; ++k) {u.emplace_back(2.0, 3.0 - 2.6 * k / 399.0);}
+  for (int k = 0; k < 400; ++k) {u.emplace_back(2.0 + 3.9 * k / 399.0, 0.4);}
+  for (int k = 0; k < 400; ++k) {u.emplace_back(5.9, 0.4 + 2.6 * k / 399.0);}
+  conformal_nav::SDF sdf(g);
+  auto p = conformal_nav::shorten(u, sdf, 0.15);
+  double vmin = 1e9, ymin = 1e9;
+  for (const cd & z : conformal_nav::resample(p, 0.01)) {
+    vmin = std::min(vmin, sdf.eval(z));
+    ymin = std::min(ymin, z.imag());
+  }
+  EXPECT_GT(vmin, 0.0);
+  EXPECT_LT(ymin, 0.5);
+  EXPECT_LT(conformal_nav::path_length(p), conformal_nav::path_length(u));
+}

@@ -7,6 +7,7 @@ Methods
   theta_star     : Theta* any-angle path (near-Euclidean-shortest reference)
   grid           : this project, grid Laplace solver (homotopy enumeration + Gamma refinement)
   panel          : this project, line-frame panel solver (1-D arrays, no grid)
+  panel_short    : panel + tightening in its homotopy class (clearance 0.2 m)
 
 Metrics: success, length, min/mean clearance to raw (un-inflated) obstacles,
 max / RMS curvature, total turning, per-query time.
@@ -30,8 +31,9 @@ from examples.demo_grid import office
 RES = 0.05
 ROBOT_R = 0.15
 OUT = os.path.join(os.path.dirname(__file__), "..", "out", "bench")
-METHODS = ["astar", "astar_smooth", "navfn_smooth", "theta_star", "grid", "panel"]
-OURS = "panel"
+METHODS = ["astar", "astar_smooth", "navfn_smooth", "theta_star", "grid", "panel", "panel_short"]
+SHORTEN = 0.2
+OURS = "panel_short"
 
 
 def random_map(rng, H=160, W=240, n=9):
@@ -132,7 +134,7 @@ def run_method(name, gm, planner, panel, A, B):
         p = cands[0].path if cands and cands[0].ok else None
     else:
         try:
-            cands, _, _ = panel.plan(A, B)
+            cands, _, _ = panel[name].plan(A, B)
             p = cands[0].path if cands and cands[0].ok else None
         except Exception as e:  # noqa: BLE001 - report as failure
             print("panel error:", e)
@@ -157,7 +159,8 @@ def main():
         gm = GridMap(raw, RES, robot_radius=ROBOT_R)
         raw_dist = ndimage.distance_transform_edt(~raw) * RES
         planner = Planner(gm)
-        panel = PanelPlanner(gmap=gm)
+        panel = {"panel": PanelPlanner(gmap=gm),
+                 "panel_short": PanelPlanner(gmap=gm, shorten=SHORTEN)}
         queries = sample_queries(gm, rng, args.queries)
         t = time.perf_counter()
         planner.solver = GridSolver(gm, seed=queries[0][0])     # map precompute
@@ -239,8 +242,8 @@ def main():
         fig, ax = plt.subplots(figsize=(11, 7))
         ext = (0, gm.W * RES, 0, gm.H * RES)
         ax.imshow(gm.occ, origin="lower", extent=ext, cmap="Greys", alpha=0.8)
-        for (m, p), c in zip(paths.items(), ["C1", "C2", "C3", "C4", "C5", "b"]):
-            ax.plot(p.real, p.imag, color=c, lw=3 if m == OURS else 1.6, label=m)
+        for (m, p), c in zip(paths.items(), ["C1", "C2", "C3", "C4", "C5", "b", "m"]):
+            ax.plot(p.real, p.imag, color=c, lw=3 if m.startswith("panel") else 1.6, label=m)
         ax.plot(A.real, A.imag, "go", ms=10); ax.plot(B.real, B.imag, "r*", ms=15)
         ax.legend(fontsize=8); ax.set_aspect("equal"); ax.set_title(f"example query ({grp})")
         fig.tight_layout(); fig.savefig(os.path.join(OUT, f"example_{grp}.png"), dpi=110)

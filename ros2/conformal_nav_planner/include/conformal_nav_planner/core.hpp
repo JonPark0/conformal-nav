@@ -52,6 +52,34 @@ std::vector<uint8_t> free_component(const Grid & g, int si, int sj);
 // Boundary loops of that component: [outer, hole, hole, ...].
 std::vector<Body> bodies_from_grid(const Grid & g, cd seed, double max_len, double tol = -1.0);
 
+// ------------------------------------------------------------------ tightening
+// Signed distance (m) to the obstacle boundary of a grid (> 0 in free space),
+// bilinear on cell centres. The grid edge counts as a wall.
+class SDF
+{
+public:
+  explicit SDF(const Grid & g);
+  double res() const {return res_;}
+  // value and gradient (as a complex) of the SDF, or of `field` (same layout)
+  double eval(cd z, cd * grad = nullptr, const std::vector<double> * field = nullptr) const;
+  // attainable clearance: min(c, frac * T - res / 2), T = local thickness
+  const std::vector<double> & cap(double c, double frac = 0.8);
+
+private:
+  int W_, H_;
+  double res_;
+  cd origin_;
+  std::vector<double> s_;
+  double cap_c_ = -1.0;
+  std::vector<double> cap_;
+};
+
+std::vector<cd> resample(const std::vector<cd> & p, double ds);
+double path_length(const std::vector<cd> & p);
+// Shortest path in the homotopy class of `path` with clearance >= c
+// (conformal_nav/shorten.py). Returns `path` unchanged if the check fails.
+std::vector<cd> shorten(const std::vector<cd> & path, SDF & sdf, double clearance);
+
 // ------------------------------------------------------------------ the field
 struct TraceParams
 {
@@ -108,6 +136,7 @@ struct Candidate
   double theta = 0.0;
   std::vector<cd> path;   // densified, global
   std::vector<cd> raw;    // continuation points, global
+  std::vector<cd> stream; // streamline before tightening (empty if not tightened)
   bool ok = false;
   double length = 0.0, clearance = 0.0, cost = 0.0;
 };
@@ -122,6 +151,7 @@ struct PlannerParams
   int top = 2;                // refinement seeds
   bool refine = true;
   unsigned seed = 0;
+  double shorten = 0.0;       // > 0: tighten the best path with this clearance (m)
 };
 
 class PanelPlanner

@@ -1,7 +1,7 @@
 """Cross-check the C++ core (ros2/conformal_nav_planner, conformal_nav_cli)
 against the Python panel planner on the benchmark maps and queries.
 
-    python -m examples.cpp_crosscheck --cli PATH/TO/conformal_nav_cli
+    python -m examples.cpp_crosscheck --cli PATH/TO/conformal_nav_cli [--shorten 0.2]
 """
 import argparse
 import os
@@ -27,8 +27,8 @@ def write_grid(gm, path):
         np.savetxt(f, gm.occ.astype(int), fmt="%d")
 
 
-def run_cli(cli, grid_txt, A, B):
-    out = subprocess.run([cli, grid_txt, *map(str, (A.real, A.imag, B.real, B.imag))],
+def run_cli(cli, grid_txt, A, B, shorten=0.0):
+    out = subprocess.run([cli, grid_txt, *map(str, (A.real, A.imag, B.real, B.imag, shorten))],
                          capture_output=True, text=True)
     lines = out.stdout.strip().splitlines()
     ok, _, _, _, ms = lines[0].split()
@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--queries", type=int, default=10)
     ap.add_argument("--mazes", type=int, default=2)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--shorten", type=float, default=0.0)
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
     maps = [("office", office())] + [(f"rand{i}", random_map(rng)) for i in range(args.maps)]
@@ -54,12 +55,12 @@ def main():
             raw_dist = ndimage.distance_transform_edt(~raw) * RES
             txt = os.path.join(tmp, mname + ".txt")
             write_grid(gm, txt)
-            panel = PanelPlanner(gmap=gm)
+            panel = PanelPlanner(gmap=gm, shorten=args.shorten or None)
             for A, B in sample_queries(gm, rng, args.queries):
                 t = time.perf_counter()
                 c, _, _ = panel.plan(A, B)
                 tp = time.perf_counter() - t
-                okc, pc, tc = run_cli(args.cli, txt, A, B)
+                okc, pc, tc = run_cli(args.cli, txt, A, B, args.shorten)
                 r = dict(map=mname.rstrip("0123456789"), straight=abs(B - A),
                          py_ok=c[0].ok, cpp_ok=okc, py_t=tp, cpp_t=tc)
                 if c[0].ok:
@@ -70,7 +71,7 @@ def main():
                 print(f"{mname:9s} py {c[0].ok:d} {tp:6.3f}s  cpp {okc:d} {tc:6.3f}s", flush=True)
 
     both = [r for r in rows if r["py_ok"] and r["cpp_ok"]]
-    lines = [f"Queries: {len(rows)}; both solved: {len(both)}", "",
+    lines = [f"Queries: {len(rows)}; both solved: {len(both)}; shorten: {args.shorten}", "",
              "| impl | success | length / straight | min clear [m] | max kappa [1/m] | time [s] |",
              "|---|---|---|---|---|---|"]
     for impl in ("py", "cpp"):
@@ -87,7 +88,8 @@ def main():
         a, b = np.median([r["py_t"] for r in sub]), np.median([r["cpp_t"] for r in sub])
         lines.append(f"| {g} | {a:.3f} | {b:.4f} | {a / b:.0f}x |")
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "cpp_vs_python.md"), "w") as f:
+    name = "cpp_vs_python" + (f"_short{args.shorten}" if args.shorten else "") + ".md"
+    with open(os.path.join(OUT, name), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 

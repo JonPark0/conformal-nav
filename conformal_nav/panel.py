@@ -340,6 +340,7 @@ class Candidate:
     cost: float
     raw: np.ndarray = None      # continuation points (exactly on the level set)
     theta: float = 0.0          # exit angle at A (selects the w-plane line)
+    stream: np.ndarray = None   # streamline before shortening (when shortened)
 
     @property
     def signs(self):
@@ -350,8 +351,12 @@ class PanelPlanner:
     """Planner on polygons (from a grid map, or given directly)."""
 
     def __init__(self, bodies=None, gmap=None, max_len=0.25, w_curv=0.2, min_clear=None,
-                 corridor=None, tune_exit=True):
+                 corridor=None, tune_exit=True, shorten=None):
+        """shorten: clearance (m) for tightening the best streamline in its
+        homotopy class (conformal_nav.shorten); None keeps the streamline."""
         self.tune_exit = tune_exit
+        self.shorten = shorten
+        self._sdf = None
         self.gmap = gmap
         self.bodies = bodies
         self.max_len = max_len
@@ -490,4 +495,19 @@ class PanelPlanner:
                 new = self._evaluate(fld, np.array(batch), ths)
                 cands = sorted(cands + new, key=lambda c: c.cost)
                 seeds = [c for c in cands[:top] if c.ok] or cands[:1]
+        if self.shorten is not None and cands and cands[0].ok:
+            self._tighten(cands[0], bodies)
         return cands, fld, rel
+
+    def _tighten(self, c, bodies):
+        from .shorten import SDF, path_length, shorten
+        if self.gmap is None:                       # polygons: raster around bodies + path
+            sdf = SDF.from_bodies(bodies, points=c.path)
+        else:                                       # grid: one SDF per map
+            if self._sdf is None:
+                self._sdf = SDF.from_gmap(self.gmap)
+            sdf = self._sdf
+        p = shorten(c.path, sdf, self.shorten)
+        if p is not c.path:
+            c.stream, c.path = c.path, p
+            c.length = path_length(p)

@@ -19,6 +19,7 @@ leaves A, ends at B and bends around obstacles.
 | `conformal_nav.grid` | any shape (occupancy grid / ROS map) | sparse Laplace solves on the free cells |
 | `conformal_nav.panel` | any shape (polygons or grid map) | vortex panels on boundaries, path traced in the A-B line frame; 1-D arrays only ([docs/line-frame.md](docs/line-frame.md)) |
 | `conformal_nav.frames` | - | Global > Complex (A-B line) > Local (panel) complex affine frames |
+| `conformal_nav.shorten` | grid / polygons | tightens the streamline in its homotopy class with clearance >= c ([docs/shorten.md](docs/shorten.md)) |
 | `ros2/conformal_nav_planner` | Nav2 costmap | C++ port of the panel planner + `nav2_core::GlobalPlanner` plugin ([docs/nav2.md](docs/nav2.md)) |
 
 ### Grid planner
@@ -103,7 +104,8 @@ NavFn-like A* and Theta* (details: [docs/benchmark.md](docs/benchmark.md)), medi
 | navfn_smooth | 100% | 1.156 | 0.450 | 5.8 | 0.033 |
 | theta_star | 100% | 1.020 | 0.180 | 6.2 | 0.057 |
 | grid | 100% | 1.057 | 0.316 | 2.6 | 0.556 |
-| panel | 100% | 1.056 | 0.335 | 2.0 | 0.174 |
+| panel | 100% | 1.056 | 0.335 | 2.0 | 0.180 |
+| panel_short (c = 0.2 m) | 100% | 1.034 | 0.269 | 4.6 | 0.253 |
 
 ```
 python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
@@ -113,6 +115,7 @@ python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
 
 - Path is smooth but not length-optimal (Gamma optimisation only shortens within the field family)
 - 2^N sign enumeration -> restricted to holes in a corridor around A-B
-- Corridors / mazes: paths stay mid-corridor with wide turns, 13-19% longer than Theta*
+- Corridors / mazes: the raw streamline stays mid-corridor (13-19% longer than Theta*);
+  tightening (`shorten=0.2`) brings it to 4-7% at 1.5x Theta*'s clearance
 - Speed: 0.1-0.9 s per query in Python (panel), 0.03-0.2 s in C++ (4 threads)
-- Next: shorter paths in corridors, dynamic obstacles, 3D
+- Next: dynamic obstacles, 3D
