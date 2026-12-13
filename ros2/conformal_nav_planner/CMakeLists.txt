@@ -55,7 +55,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_core test/test_core.cpp)
   target_link_libraries(test_core conformal_nav_core)
-  ament_add_gtest(test_plugin test/test_plugin.cpp)
+  # pluginlib looks the plugin up in the ament index of the install space
+  ament_add_gtest(test_plugin test/test_plugin.cpp
+    APPEND_ENV AMENT_PREFIX_PATH=${CMAKE_INSTALL_PREFIX})
   target_link_libraries(test_plugin ${PROJECT_NAME})
 endif()
 
