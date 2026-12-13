@@ -22,7 +22,9 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
    (OpenMP, `OMP_NUM_THREADS`).
 5. No valid streamline in the window -> window doubled, up to the whole costmap, then
    `NoValidPathCouldBeFound`. `cancel_checker` is polled between windows (`PlannerCancelled`).
-6. Path: densified streamline (spacing `panel_length / 4`), yaw along the tangent, goal
+6. Tightening (`shorten_clearance` > 0): the streamline is pulled taut in its homotopy class
+   with clearance >= c (signed distance field of the window).
+7. Path: densified streamline (spacing `panel_length / 4`) or tightened path, yaw along the tangent, goal
    orientation on the last pose.
 
 ## Parameters
@@ -35,6 +37,7 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
 | `corridor` | 0.25 | holes within this band around A-B (fraction of AB) get a circulation |
 | `tune_exit` | true | also search the exit angle at the start |
 | `refine` | true | Gamma / exit-angle refinement |
+| `shorten_clearance` | 0.2 | tighten the streamline in its homotopy class with this clearance (m); 0: off ([shorten.md](shorten.md)) |
 | `lethal_cost` | 253 | cost >= this is an obstacle |
 | `allow_unknown` | true | NO_INFORMATION is free |
 | `window_margin` | 3.0 | window around start / goal (m); <= 0: whole costmap |

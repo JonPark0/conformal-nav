@@ -483,7 +483,18 @@ std::vector<Candidate> PanelPlanner::evaluate(
 
 std::vector<Candidate> PanelPlanner::plan(const Grid & grid, cd A, cd B) const
 {
-  return plan(bodies_from_grid(grid, A, p_.max_len), A, B, &grid);
+  auto cands = plan(bodies_from_grid(grid, A, p_.max_len), A, B, &grid);
+  if (p_.shorten > 0 && !cands.empty() && cands.front().ok) {
+    SDF sdf(grid);
+    Candidate & c = cands.front();
+    auto p = shorten(c.path, sdf, p_.shorten);
+    if (p.size() != c.path.size() || p != c.path) {
+      c.stream = c.path;
+      c.path = p;
+      c.length = path_length(p);
+    }
+  }
+  return cands;
 }
 
 std::vector<Candidate> PanelPlanner::plan(

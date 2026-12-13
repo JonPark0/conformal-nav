@@ -62,6 +62,7 @@ void ConformalNavPlanner::configure(
   params_.corridor = p("corridor", rclcpp::ParameterValue(0.25)).as_double();
   params_.tune_exit = p("tune_exit", rclcpp::ParameterValue(true)).as_bool();
   params_.refine = p("refine", rclcpp::ParameterValue(true)).as_bool();
+  params_.shorten = p("shorten_clearance", rclcpp::ParameterValue(0.2)).as_double();
   grid_opt_.lethal_cost = p("lethal_cost", rclcpp::ParameterValue(253)).as_int();
   grid_opt_.allow_unknown = p("allow_unknown", rclcpp::ParameterValue(true)).as_bool();
   window_margin_ = p("window_margin", rclcpp::ParameterValue(3.0)).as_double();
