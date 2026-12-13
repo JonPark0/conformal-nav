@@ -19,6 +19,7 @@ leaves A, ends at B and bends around obstacles.
 | `conformal_nav.grid` | any shape (occupancy grid / ROS map) | sparse Laplace solves on the free cells |
 | `conformal_nav.panel` | any shape (polygons or grid map) | vortex panels on boundaries, path traced in the A-B line frame; 1-D arrays only ([docs/line-frame.md](docs/line-frame.md)) |
 | `conformal_nav.frames` | - | Global > Complex (A-B line) > Local (panel) complex affine frames |
+| `ros2/conformal_nav_planner` | Nav2 costmap | C++ port of the panel planner + `nav2_core::GlobalPlanner` plugin ([docs/nav2.md](docs/nav2.md)) |
 
 ### Grid planner
 
@@ -72,6 +73,25 @@ python3 -m examples.demo_grid       # -> out/grid_office.png
 python3 -m examples.warp_view       # -> out/warp/*.png, *.gif
 ```
 
+## Nav2 plugin (ROS 2 Jazzy)
+
+```
+cd ~/ros2_ws/src && ln -s /path/to/conformal-nav/ros2/conformal_nav_planner .
+cd .. && rosdep install --from-paths src -y --ignore-src && colcon build --packages-select conformal_nav_planner
+```
+
+```yaml
+planner_server:
+  ros__parameters:
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "conformal_nav_planner::ConformalNavPlanner"
+```
+
+All parameters: [ros2/conformal_nav_planner/config/nav2_params_snippet.yaml](ros2/conformal_nav_planner/config/nav2_params_snippet.yaml).
+C++ vs Python on the benchmark queries: same success (100%) and path length, 3-5x faster
+(median 0.04 s, maze 0.17 s).
+
 ## Benchmark
 
 90 random queries on 9 maps (office, random, corridor with doors, mazes) vs A*, smoothed A*,
@@ -94,5 +114,5 @@ python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
 - Path is smooth but not length-optimal (Gamma optimisation only shortens within the field family)
 - 2^N sign enumeration -> restricted to holes in a corridor around A-B
 - Corridors / mazes: paths stay mid-corridor with wide turns, 13-19% longer than Theta*
-- Speed: 0.1-0.9 s per query in Python (panel); C++ needed for real time
-- Next: Nav2 `nav2_core::GlobalPlanner` plugin (C++), dynamic obstacles, 3D
+- Speed: 0.1-0.9 s per query in Python (panel), 0.03-0.2 s in C++ (4 threads)
+- Next: shorter paths in corridors, dynamic obstacles, 3D

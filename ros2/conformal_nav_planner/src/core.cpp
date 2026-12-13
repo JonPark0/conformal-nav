@@ -1,0 +1,590 @@
+#include "conformal_nav_planner/core.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <limits>
+#include <set>
+
+namespace conformal_nav
+{
+
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+const cd kI{0.0, 1.0};
+
+double wrap(double x) {return std::remainder(x, kTwoPi);}
+
+cd xlogx(cd x) {return std::abs(x) == 0.0 ? cd(0.0) : x * std::log(x);}
+
+// Douglas-Peucker on an open polyline [first, last] (inclusive)
+void dp(const Loop & p, size_t a, size_t b, double tol, std::vector<char> & keep)
+{
+  if (b <= a + 1) {return;}
+  cd ab = p[b] - p[a];
+  double best = -1.0;
+  size_t k = a;
+  for (size_t i = a + 1; i < b; ++i) {
+    double d = std::abs(ab) < 1e-12 ? std::abs(p[i] - p[a]) :
+      std::abs(((p[i] - p[a]) * std::conj(ab)).imag()) / std::abs(ab);
+    if (d > best) {best = d; k = i;}
+  }
+  if (best <= tol) {return;}
+  keep[k] = 1;
+  dp(p, a, k, tol, keep);
+  dp(p, k, b, tol, keep);
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------ geometry
+double polygon_area(const Loop & l)
+{
+  double s = 0.0;
+  for (size_t i = 0; i < l.size(); ++i) {
+    const cd & p = l[i];
+    const cd & q = l[(i + 1) % l.size()];
+    s += p.real() * q.imag() - q.real() * p.imag();
+  }
+  return 0.5 * s;
+}
+
+Loop simplify_loop(const Loop & loop, double tol, double max_len)
+{
+  const size_t n = loop.size();
+  if (n < 3) {return loop;}
+  size_t k = 0;
+  for (size_t i = 1; i < n; ++i) {
+    if (std::abs(loop[i] - loop[0]) > std::abs(loop[k] - loop[0])) {k = i;}
+  }
+  // closed loop as an open polyline 0..k..n (index n == 0)
+  Loop open(loop.begin(), loop.end());
+  open.push_back(loop[0]);
+  std::vector<char> keep(n + 1, 0);
+  keep[0] = keep[k] = keep[n] = 1;
+  dp(open, 0, k, tol, keep);
+  dp(open, k, n, tol, keep);
+  Loop simp;
+  for (size_t i = 0; i < n; ++i) {
+    if (keep[i]) {simp.push_back(open[i]);}
+  }
+  Loop out;
+  for (size_t i = 0; i < simp.size(); ++i) {
+    cd p = simp[i], q = simp[(i + 1) % simp.size()];
+    int m = std::max(1, static_cast<int>(std::ceil(std::abs(q - p) / max_len)));
+    for (int s = 0; s < m; ++s) {out.push_back(p + (q - p) * (static_cast<double>(s) / m));}
+  }
+  return out;
+}
+
+Body circle_body(cd c, double r, int n)
+{
+  Body b;
+  for (int i = 0; i < n; ++i) {b.v.push_back(c + r * std::exp(kI * (kTwoPi * i / n)));}
+  return b;
+}
+
+Body rect_body(double x0, double y0, double x1, double y1, double max_len)
+{
+  Loop l{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+  return Body{simplify_loop(l, 1e-9, max_len), false};
+}
+
+bool point_in_polygon(cd p, const Loop & l)
+{
+  bool in = false;
+  for (size_t i = 0, j = l.size() - 1; i < l.size(); j = i++) {
+    const cd & a = l[i];
+    const cd & b = l[j];
+    if ((a.imag() > p.imag()) != (b.imag() > p.imag())) {
+      double x = a.real() + (p.imag() - a.imag()) * (b.real() - a.real()) / (b.imag() - a.imag());
+      if (p.real() < x) {in = !in;}
+    }
+  }
+  return in;
+}
+
+double seg_dist(cd p, cd a, cd b)
+{
+  cd ab = b - a;
+  double t = ((p - a) * std::conj(ab)).real() / std::max(std::norm(ab), 1e-18);
+  t = std::clamp(t, 0.0, 1.0);
+  return std::abs(p - (a + t * ab));
+}
+
+void Grid::to_cell(cd z, int & i, int & j) const
+{
+  cd q = (z - origin) / res;
+  i = static_cast<int>(std::floor(q.imag()));
+  j = static_cast<int>(std::floor(q.real()));
+}
+
+Grid Grid::crop(int i0, int j0, int i1, int j1) const
+{
+  i0 = std::max(i0, 0); j0 = std::max(j0, 0);
+  i1 = std::min(i1, H); j1 = std::min(j1, W);
+  Grid g;
+  g.H = std::max(0, i1 - i0);
+  g.W = std::max(0, j1 - j0);
+  g.res = res;
+  g.origin = origin + res * cd(j0, i0);
+  g.occ.resize(static_cast<size_t>(g.W) * g.H);
+  for (int i = 0; i < g.H; ++i) {
+    for (int j = 0; j < g.W; ++j) {g.occ[i * g.W + j] = occ[(i + i0) * W + (j + j0)];}
+  }
+  return g;
+}
+
+std::vector<uint8_t> free_component(const Grid & g, int si, int sj)
+{
+  std::vector<uint8_t> comp(static_cast<size_t>(g.W) * g.H, 0);
+  if (g.occupied(si, sj)) {return comp;}
+  std::deque<std::pair<int, int>> q{{si, sj}};
+  comp[si * g.W + sj] = 1;
+  const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
+  while (!q.empty()) {
+    auto [i, j] = q.front();
+    q.pop_front();
+    for (int k = 0; k < 4; ++k) {
+      int a = i + di[k], b = j + dj[k];
+      if (!g.occupied(a, b) && !comp[a * g.W + b]) {
+        comp[a * g.W + b] = 1;
+        q.emplace_back(a, b);
+      }
+    }
+  }
+  return comp;
+}
+
+std::vector<Body> bodies_from_grid(const Grid & g, cd seed, double max_len, double tol)
+{
+  if (tol < 0) {tol = 0.5 * g.res;}
+  int si, sj;
+  g.to_cell(seed, si, sj);
+  auto comp = free_component(g, si, sj);
+  auto in = [&](int i, int j) {return g.in_bounds(i, j) && comp[i * g.W + j];};
+  // boundary edges on the cell-corner lattice, oriented with the component on
+  // the left; corner (x, y) = corner of cell (i = y, j = x)
+  const int CW = g.W + 1, CH = g.H + 1;
+  std::vector<uint8_t> out(static_cast<size_t>(CW) * CH, 0);   // bit d: edge in dir d
+  for (int i = 0; i < g.H; ++i) {
+    for (int j = 0; j < g.W; ++j) {
+      if (!comp[i * g.W + j]) {continue;}
+      if (!in(i - 1, j)) {out[i * CW + j] |= 1;}               // +x along the bottom
+      if (!in(i, j + 1)) {out[i * CW + j + 1] |= 2;}           // +y along the right
+      if (!in(i + 1, j)) {out[(i + 1) * CW + j + 1] |= 4;}     // -x along the top
+      if (!in(i, j - 1)) {out[(i + 1) * CW + j] |= 8;}         // -y along the left
+    }
+  }
+  const int dx[4] = {1, 0, -1, 0}, dy[4] = {0, 1, 0, -1};
+  std::vector<Loop> loops;
+  for (int c0 = 0; c0 < CW * CH; ++c0) {
+    while (out[c0]) {
+      int d = 0;
+      while (!(out[c0] >> d & 1)) {++d;}
+      int c = c0;
+      Loop mids;
+      while (true) {
+        out[c] &= ~(1 << d);
+        int x = c % CW, y = c / CW;
+        mids.push_back(g.origin + g.res * cd(x + 0.5 * dx[d], y + 0.5 * dy[d]));
+        c = (y + dy[d]) * CW + (x + dx[d]);
+        if (!out[c]) {break;}
+        // prefer the left turn (keeps 4-connected regions apart), then straight
+        const int pref[3] = {(d + 1) % 4, d, (d + 3) % 4};
+        int nd = -1;
+        for (int p : pref) {
+          if (out[c] >> p & 1) {nd = p; break;}
+        }
+        if (nd < 0) {break;}
+        d = nd;
+      }
+      if (mids.size() >= 3) {loops.push_back(simplify_loop(mids, tol, max_len));}
+    }
+  }
+  std::vector<Body> bodies;
+  if (loops.empty()) {return bodies;}
+  size_t k = 0;
+  for (size_t i = 1; i < loops.size(); ++i) {
+    if (std::abs(polygon_area(loops[i])) > std::abs(polygon_area(loops[k]))) {k = i;}
+  }
+  bodies.push_back(Body{loops[k], true});
+  for (size_t i = 0; i < loops.size(); ++i) {
+    if (i != k) {bodies.push_back(Body{loops[i], false});}
+  }
+  return bodies;
+}
+
+// ------------------------------------------------------------------ the field
+LineFrameField::LineFrameField(const std::vector<Body> & bodies, cd A, cd B)
+: A_(A), B_(B), bodies_(bodies)
+{
+  N_ = static_cast<int>(bodies.size());
+  for (int k = 0; k < N_; ++k) {
+    const Loop & v = bodies[k].v;
+    for (size_t i = 0; i < v.size(); ++i) {
+      cd p = to_local(v[i]), q = to_local(v[(i + 1) % v.size()]);
+      mid_.push_back(0.5 * (p + q));
+      h_.push_back(0.5 * (q - p));                       // Complex > Local
+      owner_.push_back(k);
+    }
+    if (!bodies[k].outer) {hole_idx_.push_back(k);}
+  }
+  P_ = static_cast<int>(mid_.size());
+  for (int j = 0; j < P_; ++j) {
+    ah_.push_back(std::abs(h_[j]));
+    L_.push_back(2.0 * ah_[j]);
+    c_ah_.push_back(2.0 * std::log(ah_[j]));
+  }
+  solve();
+}
+
+// unit-strength stream function and dw/dzeta of panel j at zeta
+void LineFrameField::unit(cd zeta, int j, double * psi, cd * dw) const
+{
+  cd t = (zeta - mid_[j]) / h_[j];
+  double a2 = std::norm(t);
+  double I;
+  cd D;
+  if (a2 <= 9.0) {                       // exact closed form
+    I = (xlogx(t + 1.0) - xlogx(t - 1.0)).real() - 2.0;
+    D = std::log(t + 1.0) - std::log(t - 1.0);
+  } else {                               // multipole series (far field)
+    cd u = 1.0 / t, u2 = u * u;
+    I = std::log(a2) - (u2 / 3.0 + u2 * u2 / 10.0).real();
+    D = 2.0 * u * (1.0 + u2 / 3.0 + u2 * u2 / 5.0);
+  }
+  if (psi) {*psi = -ah_[j] / kTwoPi * (c_ah_[j] + I);}
+  if (dw) {*dw = -kI * ah_[j] / (kTwoPi * h_[j]) * D;}
+}
+
+void LineFrameField::solve()
+{
+  const int n = P_ + N_;
+  const int nh = static_cast<int>(hole_idx_.size());
+  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(n, n);
+  #pragma omp parallel for schedule(static)
+  for (int r = 0; r < P_; ++r) {
+    for (int c = 0; c < P_; ++c) {unit(mid_[r], c, &K(r, c), nullptr);}
+    K(r, P_ + owner_[r]) = -1.0;
+  }
+  for (int c = 0; c < P_; ++c) {K(P_ + owner_[c], c) = L_[c];}
+  // Psi_ss at midpoints, unwrapped along each loop (branch cut of the pair)
+  std::vector<double> ss(P_);
+  for (int r = 0; r < P_; ++r) {ss[r] = psi_ss(mid_[r]);}
+  for (int r = 1; r < P_; ++r) {
+    if (owner_[r] == owner_[r - 1]) {ss[r] = ss[r - 1] + wrap(ss[r] - ss[r - 1]);}
+  }
+  Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(n, 1 + nh);
+  for (int r = 0; r < P_; ++r) {rhs(r, 0) = -ss[r];}
+  for (int m = 0; m < nh; ++m) {rhs(P_ + hole_idx_[m], 1 + m) = 1.0;}
+  Eigen::MatrixXd X = K.partialPivLu().solve(rhs);
+  g0_.assign(X.col(0).data(), X.col(0).data() + P_);
+  gk_.assign(nh, std::vector<double>(P_));
+  scale_.assign(nh, 0.0);
+  for (int m = 0; m < nh; ++m) {
+    for (int c = 0; c < P_; ++c) {gk_[m][c] = X(c, 1 + m);}
+    Loop v;
+    cd mean = 0.0;
+    for (const cd & z : bodies_[hole_idx_[m]].v) {v.push_back(to_local(z)); mean += v.back();}
+    mean /= static_cast<double>(v.size());
+    double r_eff = std::sqrt(std::abs(polygon_area(v)) / kPi);
+    scale_[m] = 4.0 * kPi * r_eff * std::abs(dw_ss(mean));
+  }
+}
+
+std::vector<double> LineFrameField::strengths(const std::vector<double> & g) const
+{
+  std::vector<double> S = g0_;
+  for (size_t m = 0; m < gk_.size() && m < g.size(); ++m) {
+    if (g[m] == 0.0) {continue;}
+    double s = g[m] * scale_[m];
+    for (int c = 0; c < P_; ++c) {S[c] += s * gk_[m][c];}
+  }
+  return S;
+}
+
+void LineFrameField::psi_dw(cd z, const std::vector<double> & S, double * psi, cd * dw) const
+{
+  double p = psi_ss(z);
+  cd d = dw_ss(z);
+  for (int j = 0; j < P_; ++j) {
+    double pj;
+    cd dj;
+    unit(z, j, psi ? &pj : nullptr, dw ? &dj : nullptr);
+    if (psi) {p += S[j] * pj;}
+    if (dw) {d += S[j] * dj;}
+  }
+  if (psi) {*psi = p;}
+  if (dw) {*dw = d;}
+}
+
+double LineFrameField::psi(cd z, const std::vector<double> & S) const
+{
+  double p;
+  psi_dw(z, S, &p, nullptr);
+  return p;
+}
+
+TraceResult LineFrameField::trace(
+  const std::vector<double> & gammas, double theta, const TraceParams & tp) const
+{
+  const std::vector<double> S = strengths(gammas);
+  TraceResult res;
+  cd z = tp.eps * std::exp(kI * theta);
+  double psi0;
+  cd dprev;
+  psi_dw(z, S, &psi0, &dprev);
+  std::vector<cd> loc{0.0, z};
+  double length = tp.eps;
+  double hmin_panel = kInf;
+  for (double a : ah_) {hmin_panel = std::min(hmin_panel, 0.5 * a);}
+  const double h_lo = std::max(tp.h_min, P_ ? hmin_panel : tp.h_min);
+  const int iters = static_cast<int>(tp.max_len / tp.h_min);
+  for (int it = 0; it < iters; ++it) {
+    double dpan = kInf;
+    for (const cd & m : mid_) {dpan = std::min(dpan, std::abs(z - m));}
+    double h = std::clamp(0.7 * std::min(dpan, std::abs(z - 1.0)), h_lo, std::max(h_lo, tp.h_max));
+    cd v = std::conj(dprev);
+    double sp = std::abs(v);
+    bool stalled = sp < 1e-9;
+    cd zp = z + h * v / (stalled ? 1.0 : sp);
+    cd d;
+    for (int k = 0; k < 2; ++k) {                        // Newton onto the level set
+      double ps;
+      psi_dw(zp, S, &ps, &d);
+      double r = wrap(ps - psi0);
+      cd g(d.imag(), d.real());                          // grad Psi as a complex
+      zp -= r * g / std::max(std::norm(g), 1e-18);
+    }
+    dprev = d;
+    length += std::abs(zp - z);
+    z = zp;
+    if (std::abs(zp - 1.0) < std::max(h, 1e-3) * 1.01) {
+      loc.push_back(1.0);
+      res.done = true;
+      break;
+    }
+    loc.push_back(z);
+    if (stalled || length > tp.max_len || !std::isfinite(z.real()) || !std::isfinite(z.imag())) {
+      break;
+    }
+  }
+  res.path.reserve(loc.size());
+  for (const cd & q : loc) {res.path.push_back(to_global(q));}
+  return res;
+}
+
+// ------------------------------------------------------------------ planner
+std::vector<cd> densify(const std::vector<cd> & p0, double ds)
+{
+  std::vector<cd> p;
+  for (const cd & q : p0) {
+    if (p.empty() || std::abs(q - p.back()) > 1e-12) {p.push_back(q);}
+  }
+  const int n = static_cast<int>(p.size());
+  if (n < 4) {return p;}
+  std::vector<double> s(n, 0.0);
+  for (int i = 1; i < n; ++i) {s[i] = s[i - 1] + std::abs(p[i] - p[i - 1]);}
+  // natural cubic spline of complex values over arclength (Thomas algorithm)
+  std::vector<cd> M(n, 0.0), c(n, 0.0), dd(n, 0.0);
+  std::vector<double> diag(n, 1.0), up(n, 0.0);
+  for (int i = 1; i < n - 1; ++i) {
+    double h0 = s[i] - s[i - 1], h1 = s[i + 1] - s[i];
+    double a = h0 / 6.0, b = (h0 + h1) / 3.0, cc = h1 / 6.0;
+    cd r = (p[i + 1] - p[i]) / h1 - (p[i] - p[i - 1]) / h0;
+    double w = b - a * up[i - 1];
+    up[i] = cc / w;
+    dd[i] = (r - a * dd[i - 1]) / w;
+  }
+  for (int i = n - 2; i >= 1; --i) {M[i] = dd[i] - up[i] * M[i + 1];}
+  const int m = std::max(static_cast<int>(s[n - 1] / ds), 2);
+  std::vector<cd> out;
+  out.reserve(m + 1);
+  int k = 0;
+  for (int q = 0; q <= m; ++q) {
+    double t = s[n - 1] * q / m;
+    while (k < n - 2 && t > s[k + 1]) {++k;}
+    double h = s[k + 1] - s[k];
+    double A = (s[k + 1] - t) / h, B = (t - s[k]) / h;
+    out.push_back(A * p[k] + B * p[k + 1] +
+      ((A * A * A - A) * M[k] + (B * B * B - B) * M[k + 1]) * (h * h / 6.0));
+  }
+  return out;
+}
+
+void PanelPlanner::check(
+  const LineFrameField & f, const std::vector<cd> & path, const Grid * grid,
+  double & clr, bool & free) const
+{
+  std::vector<cd> fine;
+  const double step = 0.5 * p_.max_len;
+  for (size_t i = 0; i + 1 < path.size(); ++i) {
+    int n = std::max(1, static_cast<int>(std::ceil(std::abs(path[i + 1] - path[i]) / step)));
+    for (int k = 0; k < n; ++k) {fine.push_back(path[i] + (path[i + 1] - path[i]) * (double(k) / n));}
+  }
+  fine.push_back(path.back());
+  clr = kInf;
+  free = true;
+  for (const Body & b : f.bodies()) {
+    for (const cd & z : fine) {
+      for (size_t i = 0; i < b.v.size(); ++i) {
+        clr = std::min(clr, seg_dist(z, b.v[i], b.v[(i + 1) % b.v.size()]));
+      }
+      bool ins = point_in_polygon(z, b.v);
+      if (b.outer != ins) {free = false;}
+    }
+  }
+  if (grid) {
+    for (const cd & z : fine) {
+      int i, j;
+      grid->to_cell(z, i, j);
+      if (grid->occupied(i, j)) {free = false; break;}
+    }
+  }
+}
+
+std::vector<Candidate> PanelPlanner::evaluate(
+  const LineFrameField & f, const std::vector<std::vector<double>> & G,
+  const std::vector<double> & T, const Grid * grid) const
+{
+  std::vector<Candidate> out(G.size());
+  // candidates are independent: one streamline trace each
+  #pragma omp parallel for schedule(dynamic)
+  for (long ci = 0; ci < static_cast<long>(G.size()); ++ci) {
+    const size_t c = static_cast<size_t>(ci);
+    Candidate & k = out[c];
+    k.gammas = G[c];
+    k.theta = T[c];
+    TraceResult tr = f.trace(G[c], T[c]);
+    k.raw = tr.path;
+    k.path = tr.done ? densify(tr.path, 0.25 * p_.max_len) : tr.path;
+    bool free = false;
+    if (tr.done) {check(f, k.path, grid, k.clearance, free);}
+    k.ok = tr.done && free && k.clearance >= p_.min_clear;
+    double L = 0.0, curv = 0.0;
+    std::vector<cd> d;
+    for (size_t i = 0; i + 1 < k.path.size(); ++i) {
+      cd s = k.path[i + 1] - k.path[i];
+      L += std::abs(s);
+      if (std::abs(s) > 1e-12) {d.push_back(s);}
+    }
+    if (d.size() > 2) {
+      for (size_t i = 0; i + 1 < d.size(); ++i) {curv += std::pow(std::arg(d[i + 1] / d[i]), 2);}
+    }
+    k.length = L;
+    k.cost = k.ok ? L + p_.w_curv * curv : kInf;
+  }
+  return out;
+}
+
+std::vector<Candidate> PanelPlanner::plan(const Grid & grid, cd A, cd B) const
+{
+  return plan(bodies_from_grid(grid, A, p_.max_len), A, B, &grid);
+}
+
+std::vector<Candidate> PanelPlanner::plan(
+  const std::vector<Body> & bodies, cd A, cd B, const Grid * grid) const
+{
+  LineFrameField f(bodies, A, B);
+  const auto & holes = f.hole_idx();
+  const int nh = static_cast<int>(holes.size());
+  auto by_cost = [](const Candidate & a, const Candidate & b) {return a.cost < b.cost;};
+
+  // holes near the A-B segment (line frame: AB = [0, 1]), nearest first
+  std::vector<std::pair<double, int>> near;
+  for (int n = 0; n < nh; ++n) {
+    double d = kInf;
+    for (const cd & z : bodies[holes[n]].v) {
+      cd v = f.to_local(z);
+      d = std::min(d, std::abs(v - cd(std::clamp(v.real(), 0.0, 1.0), 0.0)));
+    }
+    if (d < p_.corridor) {near.emplace_back(d, n);}
+  }
+  std::sort(near.begin(), near.end());
+  const size_t kMaxRel = 10;                       // 2^10 sign patterns at most
+  std::set<int> rel;
+  for (size_t i = 0; i < near.size() && i < kMaxRel; ++i) {rel.insert(near[i].second);}
+
+  std::vector<Candidate> cands;
+  for (int round = 0; round < 3; ++round) {
+    std::vector<int> r(rel.begin(), rel.end());
+    std::vector<std::vector<double>> G;
+    for (size_t mask = 0; mask < (size_t(1) << r.size()); ++mask) {
+      std::vector<double> g(nh, 0.0);
+      for (size_t b = 0; b < r.size(); ++b) {g[r[b]] = (mask >> b & 1) ? -1.0 : 1.0;}
+      G.push_back(g);
+    }
+    auto ev = evaluate(f, G, std::vector<double>(G.size(), 0.0), grid);
+    cands.insert(cands.end(), ev.begin(), ev.end());
+    std::stable_sort(cands.begin(), cands.end(), by_cost);
+    if (cands.front().ok || rel.size() >= kMaxRel) {break;}
+    // adaptive relevance: holes the failed paths actually ran into
+    std::set<int> more;
+    for (int n = 0; n < nh; ++n) {
+      if (rel.count(n)) {continue;}
+      const Loop & v = bodies[holes[n]].v;
+      for (size_t c = 0; c < cands.size() && c < 4 && !more.count(n); ++c) {
+        for (const cd & z : cands[c].raw) {
+          double d = kInf;
+          for (size_t i = 0; i < v.size(); ++i) {d = std::min(d, seg_dist(z, v[i], v[(i + 1) % v.size()]));}
+          if (d < p_.max_len) {more.insert(n); break;}
+        }
+      }
+    }
+    if (more.empty()) {break;}
+    for (int n : more) {if (rel.size() < kMaxRel) {rel.insert(n);}}
+  }
+
+  if (p_.refine) {
+    std::mt19937 rng(p_.seed);
+    std::normal_distribution<double> N01(0.0, 1.0);
+    std::vector<int> r(rel.begin(), rel.end());
+    auto seeds_of = [&]() {
+        std::vector<Candidate> s;
+        for (int i = 0; i < p_.top && i < static_cast<int>(cands.size()); ++i) {
+          if (cands[i].ok) {s.push_back(cands[i]);}
+        }
+        if (s.empty()) {s.push_back(cands.front());}
+        return s;
+      };
+    auto seeds = seeds_of();
+    for (int it = 0; it < 2; ++it) {
+      std::vector<std::vector<double>> G;
+      std::vector<double> T;
+      for (const Candidate & c : seeds) {
+        auto scaled = [&](auto fac) {
+            std::vector<double> g = c.gammas;
+            for (int n : r) {g[n] = (c.gammas[n] > 0 ? 1.0 : (c.gammas[n] < 0 ? -1.0 : 0.0)) *
+                std::abs(c.gammas[n]) * fac();}
+            return g;
+          };
+        if (it == 0 && !r.empty()) {
+          for (double fac : {0.3, 0.6, 1.6}) {G.push_back(scaled([fac] {return fac;})); T.push_back(c.theta);}
+        }
+        if (p_.tune_exit) {
+          std::vector<double> dts = it == 0 ? std::vector<double>{-0.4, -0.2, 0.2, 0.4} :
+            std::vector<double>{-0.1, 0.1};
+          for (double dt : dts) {G.push_back(c.gammas); T.push_back(c.theta + dt);}
+        }
+        const int nrand = r.empty() ? 0 : (it == 0 ? 5 : 4);
+        for (int k = 0; k < nrand; ++k) {
+          const double sd = 0.6 / (it + 1);
+          G.push_back(scaled([&] {return std::exp(sd * N01(rng));}));
+          T.push_back(c.theta + (p_.tune_exit ? 0.15 * N01(rng) : 0.0));
+        }
+      }
+      if (G.empty()) {break;}
+      auto ev = evaluate(f, G, T, grid);
+      cands.insert(cands.end(), ev.begin(), ev.end());
+      std::stable_sort(cands.begin(), cands.end(), by_cost);
+      seeds = seeds_of();
+    }
+  }
+  return cands;
+}
+
+}  // namespace conformal_nav

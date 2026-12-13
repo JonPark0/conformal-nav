@@ -1,0 +1,5 @@
+<library path="conformal_nav_planner">
+  <class type="conformal_nav_planner::ConformalNavPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Streamline planner: warps space so that the straight A-B line becomes an obstacle-free path.</description>
+  </class>
+</library>
