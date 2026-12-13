@@ -1,0 +1,75 @@
+name: Scrub AI attribution
+
+# Removes assistant attribution (co-author trailers, session links,
+# "generated with" footers, assistant commit identities) from
+#  - issues, PRs, comments and reviews (edited in place)
+#  - commits on every pushed branch, merges included (rewritten + force-pushed)
+# Run manually (workflow_dispatch) to backfill all existing issues/PRs/comments.
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  pull_request_target:          # base-branch code only; PR code is never run
+    types: [opened, edited, reopened, synchronize]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: scrub-${{ github.event_name }}-${{ github.ref }}-${{ github.event.issue.number || github.event.pull_request.number || '' }}
+  cancel-in-progress: false
+
+jobs:
+  text:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+      - name: Scrub issue / PR / comment text
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/scrub_attribution.py ${{ github.event_name == 'workflow_dispatch' && 'backfill' || 'event' }}
+
+  commits:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rewrite attributed commits
+        env:
+          NEW_NAME: ${{ github.repository_owner }}
+          NEW_EMAIL: ${{ github.repository_owner_id }}+${{ github.repository_owner }}@users.noreply.github.com
+          BEFORE: ${{ github.event.before }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "$NEW_NAME"
+          git config user.email "$NEW_EMAIL"
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] \
+             || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            if [ "$GITHUB_REF_NAME" = "$DEFAULT" ]; then BASE=""; else
+              BASE=$(git merge-base HEAD "origin/$DEFAULT" 2>/dev/null || true); fi
+          else
+            BASE="$BEFORE"
+          fi
+          out=$(bash .github/scripts/scrub_commits.sh "$BASE" "$NEW_NAME" "$NEW_EMAIL")
+          echo "result: $out"
+          if [ "$out" = rewritten ]; then
+            git push --force-with-lease="refs/heads/$GITHUB_REF_NAME:$GITHUB_SHA" origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          fi
