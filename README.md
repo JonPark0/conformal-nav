@@ -21,6 +21,7 @@ leaves A, ends at B and bends around obstacles.
 | `conformal_nav.frames` | - | Global > Complex (A-B line) > Local (panel) complex affine frames |
 | `conformal_nav.live` | grid + moving circles | live replanning: cached global factorisation, block update for movers, warm start ([docs/live.md](docs/live.md)) |
 | `conformal_nav.shorten` | grid / polygons | tightens the streamline in its homotopy class with clearance >= c ([docs/shorten.md](docs/shorten.md)) |
+| `conformal_nav.space3d` | spheres, boxes (3D) | source-panel BEM + streamline from an exit direction (theta, phi) ([docs/3d.md](docs/3d.md)) |
 | `ros2/conformal_nav_planner` | Nav2 costmap | C++ port of the panel planner + `nav2_core::GlobalPlanner` plugin ([docs/nav2.md](docs/nav2.md)) |
 
 ### Grid planner
@@ -101,6 +102,16 @@ The run arrives with no collision, using the warm start 99% of the time. Replan 
 median in Python vs 0.49 s cold, and 4.7 ms in the C++ plugin ([docs/live.md](docs/live.md)).
 
 ![live](docs/img/live_office.gif)
+
+## 3D
+
+`python3 -m examples.demo_3d`: no complex numbers in 3D, so the warp is set by the exit
+direction at A (theta, phi) on a source/sink flow with source panels on the obstacles. Against
+26-connected voxel A* + line of sight: same length after tightening (1.021 vs 1.023 of straight),
+larger clearance (0.30 vs 0.21 m), max curvature 1.6 vs 7.1, but 2.5 s vs 0.8 s in Python
+([docs/3d.md](docs/3d.md)).
+
+![3d](docs/img/3d_paths.png)
 
 ## Benchmark
 
