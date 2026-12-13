@@ -8,6 +8,8 @@
 
 #include <complex>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <random>
 #include <vector>
 
@@ -92,10 +94,52 @@ struct TraceResult
   bool done = false;
 };
 
+// Boundary system of a set of bodies in the GLOBAL frame. It does not depend on
+// A or B (in the line frame strengths scale by |AB| and Psi shifts by a constant
+// that the per-body constants absorb), so it is factorised once per map.
+// Ordering of unknowns / equations: [gamma (P), c (N)] / [boundary (P), circulation (N)].
+class SystemSolver
+{
+public:
+  virtual ~SystemSolver() = default;
+  virtual Eigen::MatrixXd solve(const Eigen::MatrixXd & rhs) const = 0;
+};
+
+class PanelSystem : public SystemSolver
+{
+public:
+  explicit PanelSystem(const std::vector<Body> & bodies);
+  Eigen::MatrixXd solve(const Eigen::MatrixXd & rhs) const override;
+  int P = 0, N = 0;
+  std::vector<cd> mid, h;
+  std::vector<Body> bodies;
+
+private:
+  Eigen::PartialPivLU<Eigen::MatrixXd> lu_;
+};
+
+// Static system + extra (moving) bodies by block elimination (Schur complement):
+// O(P_s^2 P_d) per update instead of O((P_s + P_d)^3).
+// Unknown order: [gamma_s, gamma_d, c_s, c_d] (bodies = static + dynamic).
+class DynamicSystem : public SystemSolver
+{
+public:
+  DynamicSystem(std::shared_ptr<const PanelSystem> stat, const std::vector<Body> & dynamic);
+  Eigen::MatrixXd solve(const Eigen::MatrixXd & rhs) const override;
+
+private:
+  std::shared_ptr<const PanelSystem> s_;
+  int Ps_, Ns_, Pd_, Nd_;
+  Eigen::MatrixXd R_, SC_;
+  Eigen::PartialPivLU<Eigen::MatrixXd> lu_;
+};
+
 class LineFrameField
 {
 public:
-  LineFrameField(const std::vector<Body> & bodies, cd A, cd B);
+  // system: factorisation of the same bodies (global frame) to reuse, or null
+  LineFrameField(
+    const std::vector<Body> & bodies, cd A, cd B, const SystemSolver * system = nullptr);
 
   cd to_local(cd z) const {return (z - A_) / (B_ - A_);}
   cd to_global(cd zeta) const {return A_ + (B_ - A_) * zeta;}
@@ -117,7 +161,7 @@ public:
 
 private:
   void unit(cd zeta, int j, double * psi, cd * dw) const;
-  void solve();
+  void solve(const SystemSolver * system);
 
   cd A_, B_;
   std::vector<Body> bodies_;
@@ -154,6 +198,16 @@ struct PlannerParams
   double shorten = 0.0;       // > 0: tighten the best path with this clearance (m)
 };
 
+// Live replanning hooks (see conformal_nav/live.py)
+struct PlanOptions
+{
+  const SystemSolver * system = nullptr;                    // reuse a factorisation
+  std::vector<std::pair<std::vector<double>, double>> init; // warm start (gammas, theta)
+  std::vector<int> rel;                                     // holes with a circulation
+  bool use_rel = false;                                     // use `rel` instead of the default
+  bool refine = true;
+};
+
 class PanelPlanner
 {
 public:
@@ -161,7 +215,8 @@ public:
 
   // Plan on polygons; `grid` (optional) adds an exact occupancy check.
   std::vector<Candidate> plan(
-    const std::vector<Body> & bodies, cd A, cd B, const Grid * grid = nullptr) const;
+    const std::vector<Body> & bodies, cd A, cd B, const Grid * grid = nullptr,
+    const PlanOptions & opt = PlanOptions()) const;
   // Plan on a grid: boundary loops of A's free component, then plan().
   std::vector<Candidate> plan(const Grid & grid, cd A, cd B) const;
 

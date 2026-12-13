@@ -108,7 +108,7 @@ def envelope(f, q, slope):
 
 
 def shorten(path, sdf: SDF, clearance=0.2, levels=(0.15, 0.075, 0.0375), iters=600,
-            alpha=0.5, tol=1e-5, slope=0.5):
+            alpha=0.9, tol=1e-4, slope=0.5):
     """Shortest path in the homotopy class of `path` with clearance >= c.
     The target is relaxed where less is available (SDF.cap: narrow passages
     the path goes through) and near A and B (to what the end points have);

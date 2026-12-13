@@ -15,3 +15,6 @@ planner_server:
       lethal_cost: 253          # costmap cost >= this is an obstacle (253 = inscribed)
       allow_unknown: true
       window_margin: 3.0        # plan in a window around start/goal (m); <= 0: whole costmap
+      live: true                # reuse the static factorisation, block-update new obstacles, warm start
+      use_static_layer: true    # static / moving split from the costmap's static layer
+      use_heading: true         # exit angle = start orientation

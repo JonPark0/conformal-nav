@@ -219,7 +219,115 @@ std::vector<Body> bodies_from_grid(const Grid & g, cd seed, double max_len, doub
 }
 
 // ------------------------------------------------------------------ the field
-LineFrameField::LineFrameField(const std::vector<Body> & bodies, cd A, cd B)
+namespace
+{
+// unit-strength panel (mid, h) at z: stream function and dw/dz
+void unit_influence(cd z, cd mid, cd h, double ah, double c_ah, double * psi, cd * dw)
+{
+  cd t = (z - mid) / h;
+  double a2 = std::norm(t);
+  double I;
+  cd D;
+  if (a2 <= 9.0) {                       // exact closed form
+    I = (xlogx(t + 1.0) - xlogx(t - 1.0)).real() - 2.0;
+    if (dw) {D = std::log(t + 1.0) - std::log(t - 1.0);}
+  } else {                               // multipole series (far field)
+    cd u = 1.0 / t, u2 = u * u;
+    I = std::log(a2) - (u2 / 3.0 + u2 * u2 / 10.0).real();
+    if (dw) {D = 2.0 * u * (1.0 + u2 / 3.0 + u2 * u2 / 5.0);}
+  }
+  if (psi) {*psi = -ah / kTwoPi * (c_ah + I);}
+  if (dw) {*dw = -kI * ah / (kTwoPi * h) * D;}
+}
+
+void geometry(
+  const std::vector<Body> & bodies, std::vector<cd> & mid, std::vector<cd> & h,
+  std::vector<int> & owner)
+{
+  for (size_t k = 0; k < bodies.size(); ++k) {
+    const Loop & v = bodies[k].v;
+    for (size_t i = 0; i < v.size(); ++i) {
+      cd p = v[i], q = v[(i + 1) % v.size()];
+      mid.push_back(0.5 * (p + q));
+      h.push_back(0.5 * (q - p));
+      owner.push_back(static_cast<int>(k));
+    }
+  }
+}
+
+// psi of panels (cm, ch) at points rm: (rm.size() x cm.size())
+Eigen::MatrixXd influence(const std::vector<cd> & rm, const std::vector<cd> & cm, const std::vector<cd> & ch)
+{
+  Eigen::MatrixXd M(rm.size(), cm.size());
+  std::vector<double> ah(ch.size()), c_ah(ch.size());
+  for (size_t j = 0; j < ch.size(); ++j) {ah[j] = std::abs(ch[j]); c_ah[j] = 2.0 * std::log(ah[j]);}
+  #pragma omp parallel for schedule(static)
+  for (long r = 0; r < static_cast<long>(rm.size()); ++r) {
+    for (size_t c = 0; c < cm.size(); ++c) {
+      unit_influence(rm[r], cm[c], ch[c], ah[c], c_ah[c], &M(r, c), nullptr);
+    }
+  }
+  return M;
+}
+
+Eigen::MatrixXd assemble(const std::vector<cd> & mid, const std::vector<cd> & h,
+  const std::vector<int> & owner, int N)
+{
+  const int P = static_cast<int>(mid.size());
+  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(P + N, P + N);
+  K.topLeftCorner(P, P) = influence(mid, mid, h);
+  for (int r = 0; r < P; ++r) {
+    K(r, P + owner[r]) = -1.0;
+    K(P + owner[r], r) = 2.0 * std::abs(h[r]);
+  }
+  return K;
+}
+}  // namespace
+
+PanelSystem::PanelSystem(const std::vector<Body> & b)
+: bodies(b)
+{
+  std::vector<int> owner;
+  geometry(bodies, mid, h, owner);
+  P = static_cast<int>(mid.size());
+  N = static_cast<int>(bodies.size());
+  lu_ = assemble(mid, h, owner, N).partialPivLu();
+}
+
+Eigen::MatrixXd PanelSystem::solve(const Eigen::MatrixXd & rhs) const {return lu_.solve(rhs);}
+
+DynamicSystem::DynamicSystem(std::shared_ptr<const PanelSystem> stat, const std::vector<Body> & dyn)
+: s_(std::move(stat))
+{
+  std::vector<cd> md, hd;
+  std::vector<int> od;
+  geometry(dyn, md, hd, od);
+  Ps_ = s_->P; Ns_ = s_->N;
+  Pd_ = static_cast<int>(md.size()); Nd_ = static_cast<int>(dyn.size());
+  Eigen::MatrixXd C = Eigen::MatrixXd::Zero(Ps_ + Ns_, Pd_ + Nd_);
+  C.topLeftCorner(Ps_, Pd_) = influence(s_->mid, md, hd);
+  R_ = Eigen::MatrixXd::Zero(Pd_ + Nd_, Ps_ + Ns_);
+  R_.topLeftCorner(Pd_, Ps_) = influence(md, s_->mid, s_->h);
+  SC_ = s_->solve(C);
+  lu_ = (assemble(md, hd, od, Nd_) - R_ * SC_).partialPivLu();
+}
+
+Eigen::MatrixXd DynamicSystem::solve(const Eigen::MatrixXd & b) const
+{
+  const int m = static_cast<int>(b.cols());
+  Eigen::MatrixXd bs(Ps_ + Ns_, m), bd(Pd_ + Nd_, m);
+  bs << b.topRows(Ps_), b.middleRows(Ps_ + Pd_, Ns_);
+  bd << b.middleRows(Ps_, Pd_), b.bottomRows(Nd_);
+  Eigen::MatrixXd ys = s_->solve(bs);
+  Eigen::MatrixXd ud = lu_.solve(bd - R_ * ys);
+  Eigen::MatrixXd us = ys - SC_ * ud;
+  Eigen::MatrixXd x(b.rows(), m);
+  x << us.topRows(Ps_), ud.topRows(Pd_), us.bottomRows(Ns_), ud.bottomRows(Nd_);
+  return x;
+}
+
+LineFrameField::LineFrameField(
+  const std::vector<Body> & bodies, cd A, cd B, const SystemSolver * system)
 : A_(A), B_(B), bodies_(bodies)
 {
   N_ = static_cast<int>(bodies.size());
@@ -239,39 +347,18 @@ LineFrameField::LineFrameField(const std::vector<Body> & bodies, cd A, cd B)
     L_.push_back(2.0 * ah_[j]);
     c_ah_.push_back(2.0 * std::log(ah_[j]));
   }
-  solve();
+  solve(system);
 }
 
-// unit-strength stream function and dw/dzeta of panel j at zeta
 void LineFrameField::unit(cd zeta, int j, double * psi, cd * dw) const
 {
-  cd t = (zeta - mid_[j]) / h_[j];
-  double a2 = std::norm(t);
-  double I;
-  cd D;
-  if (a2 <= 9.0) {                       // exact closed form
-    I = (xlogx(t + 1.0) - xlogx(t - 1.0)).real() - 2.0;
-    D = std::log(t + 1.0) - std::log(t - 1.0);
-  } else {                               // multipole series (far field)
-    cd u = 1.0 / t, u2 = u * u;
-    I = std::log(a2) - (u2 / 3.0 + u2 * u2 / 10.0).real();
-    D = 2.0 * u * (1.0 + u2 / 3.0 + u2 * u2 / 5.0);
-  }
-  if (psi) {*psi = -ah_[j] / kTwoPi * (c_ah_[j] + I);}
-  if (dw) {*dw = -kI * ah_[j] / (kTwoPi * h_[j]) * D;}
+  unit_influence(zeta, mid_[j], h_[j], ah_[j], c_ah_[j], psi, dw);
 }
 
-void LineFrameField::solve()
+void LineFrameField::solve(const SystemSolver * system)
 {
   const int n = P_ + N_;
   const int nh = static_cast<int>(hole_idx_.size());
-  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(n, n);
-  #pragma omp parallel for schedule(static)
-  for (int r = 0; r < P_; ++r) {
-    for (int c = 0; c < P_; ++c) {unit(mid_[r], c, &K(r, c), nullptr);}
-    K(r, P_ + owner_[r]) = -1.0;
-  }
-  for (int c = 0; c < P_; ++c) {K(P_ + owner_[c], c) = L_[c];}
   // Psi_ss at midpoints, unwrapped along each loop (branch cut of the pair)
   std::vector<double> ss(P_);
   for (int r = 0; r < P_; ++r) {ss[r] = psi_ss(mid_[r]);}
@@ -281,7 +368,8 @@ void LineFrameField::solve()
   Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(n, 1 + nh);
   for (int r = 0; r < P_; ++r) {rhs(r, 0) = -ss[r];}
   for (int m = 0; m < nh; ++m) {rhs(P_ + hole_idx_[m], 1 + m) = 1.0;}
-  Eigen::MatrixXd X = K.partialPivLu().solve(rhs);
+  Eigen::MatrixXd X = system ? Eigen::MatrixXd(system->solve(rhs) * std::abs(B_ - A_)) :
+    Eigen::MatrixXd(assemble(mid_, h_, owner_, N_).partialPivLu().solve(rhs));
   g0_.assign(X.col(0).data(), X.col(0).data() + P_);
   gk_.assign(nh, std::vector<double>(P_));
   scale_.assign(nh, 0.0);
@@ -498,9 +586,9 @@ std::vector<Candidate> PanelPlanner::plan(const Grid & grid, cd A, cd B) const
 }
 
 std::vector<Candidate> PanelPlanner::plan(
-  const std::vector<Body> & bodies, cd A, cd B, const Grid * grid) const
+  const std::vector<Body> & bodies, cd A, cd B, const Grid * grid, const PlanOptions & opt) const
 {
-  LineFrameField f(bodies, A, B);
+  LineFrameField f(bodies, A, B, opt.system);
   const auto & holes = f.hole_idx();
   const int nh = static_cast<int>(holes.size());
   auto by_cost = [](const Candidate & a, const Candidate & b) {return a.cost < b.cost;};
@@ -519,9 +607,21 @@ std::vector<Candidate> PanelPlanner::plan(
   const size_t kMaxRel = 10;                       // 2^10 sign patterns at most
   std::set<int> rel;
   for (size_t i = 0; i < near.size() && i < kMaxRel; ++i) {rel.insert(near[i].second);}
+  if (opt.use_rel) {rel = std::set<int>(opt.rel.begin(), opt.rel.end());}
 
   std::vector<Candidate> cands;
-  for (int round = 0; round < 3; ++round) {
+  if (!opt.init.empty()) {                         // warm start
+    std::vector<std::vector<double>> G;
+    std::vector<double> T;
+    for (const auto & [g, th] : opt.init) {
+      G.push_back(g);
+      G.back().resize(nh, 0.0);
+      T.push_back(th);
+    }
+    cands = evaluate(f, G, T, grid);
+    std::stable_sort(cands.begin(), cands.end(), by_cost);
+  }
+  for (int round = 0; round < ((!cands.empty() && cands.front().ok) ? 0 : 3); ++round) {
     std::vector<int> r(rel.begin(), rel.end());
     std::vector<std::vector<double>> G;
     for (size_t mask = 0; mask < (size_t(1) << r.size()); ++mask) {
@@ -550,7 +650,7 @@ std::vector<Candidate> PanelPlanner::plan(
     for (int n : more) {if (rel.size() < kMaxRel) {rel.insert(n);}}
   }
 
-  if (p_.refine) {
+  if (p_.refine && opt.refine) {
     std::mt19937 rng(p_.seed);
     std::normal_distribution<double> N01(0.0, 1.0);
     std::vector<int> r(rel.begin(), rel.end());

@@ -20,10 +20,21 @@ struct GridOptions
   bool allow_unknown = true;  // NO_INFORMATION (255) is free
 };
 
+using conformal_nav::cd;
+
 // Costmap window [i0, i1) x [j0, j1) -> occupancy grid in world coordinates.
 conformal_nav::Grid gridFromCostmap(
   const nav2_costmap_2d::Costmap2D & cm, const GridOptions & opt,
   int i0, int j0, int i1, int j1);
+
+// What the last createPlan() reused (for tests and diagnostics)
+struct LiveStats
+{
+  bool live = false;            // live path taken (cached static system)
+  bool static_reused = false;   // static factorisation reused from the previous call
+  bool warm = false;            // a warm-start candidate was accepted
+  int n_dynamic = 0;            // moving / new obstacles added by block update
+};
 
 class ConformalNavPlanner : public nav2_core::GlobalPlanner
 {
@@ -44,7 +55,27 @@ public:
     const geometry_msgs::msg::PoseStamped & goal,
     std::function<bool()> cancel_checker) override;
 
+  const LiveStats & lastStats() const {return stats_;}
+
 private:
+  struct Live
+  {
+    bool valid = false;
+    cd goal;
+    int i0 = 0, j0 = 0, i1 = 0, j1 = 0;          // window (costmap cells)
+    uint64_t hash = 0;                           // static grid of the window
+    std::vector<conformal_nav::Body> bodies;     // static bodies
+    std::shared_ptr<conformal_nav::PanelSystem> system;
+    // warm start
+    std::vector<cd> centroid;                    // holes of the last plan
+    std::vector<double> gamma;
+    std::vector<cd> path;
+  };
+
+  conformal_nav::Grid staticGrid(const nav2_costmap_2d::Costmap2D & master, const conformal_nav::Grid & g);
+  std::vector<conformal_nav::Candidate> planLive(
+    const nav2_costmap_2d::Costmap2D & cm, cd A, cd B, double yaw, int sx, int sy, int gx, int gy);
+
   std::string name_, global_frame_;
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros_;
   rclcpp::Logger logger_{rclcpp::get_logger("ConformalNavPlanner")};
@@ -52,6 +83,9 @@ private:
   conformal_nav::PlannerParams params_;
   GridOptions grid_opt_;
   double window_margin_ = 3.0;
+  bool live_ = true, use_static_layer_ = true, use_heading_ = true;
+  Live cache_;
+  LiveStats stats_;
 };
 
 }  // namespace conformal_nav_planner

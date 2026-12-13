@@ -168,7 +168,7 @@ std::vector<cd> shorten(const std::vector<cd> & path, SDF & sdf, double clearanc
   if (path.size() < 3 || clearance <= 0) {return path;}
   const double levels[3] = {0.15, 0.075, 0.0375};
   const int iters = 600;
-  const double alpha = 0.5, tol = 1e-5, slope = 0.5;
+  const double alpha = 0.9, tol = 1e-4, slope = 0.5;
   const double res = sdf.res();
   const cd A = path.front(), B = path.back();
   const double sA = std::max(0.0, sdf.eval(A)), sB = std::max(0.0, sdf.eval(B));
