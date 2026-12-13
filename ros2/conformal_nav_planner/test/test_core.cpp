@@ -198,3 +198,48 @@ TEST(Shorten, NeverCrossesThinWall)
   EXPECT_LT(ymin, 0.5);
   EXPECT_LT(conformal_nav::path_length(p), conformal_nav::path_length(u));
 }
+
+TEST(Live, GlobalFactorisationIsExact)
+{
+  Grid g = room(true, true);
+  auto bodies = conformal_nav::bodies_from_grid(g, A, 0.25);
+  auto sys = std::make_shared<conformal_nav::PanelSystem>(bodies);
+  for (auto [a, b] : {std::pair<cd, cd>{A, B}, std::pair<cd, cd>{cd(1.0, 1.0), cd(7.0, 3.2)}}) {
+    LineFrameField ref(bodies, a, b), f(bodies, a, b, sys.get());
+    std::vector<double> g0(f.hole_idx().size(), 0.0), g1(f.hole_idx().size(), 1.0);
+    for (const auto & gg : {g0, g1}) {
+      auto s1 = ref.strengths(gg), s2 = f.strengths(gg);
+      double m = 0, d = 0;
+      for (size_t j = 0; j < s1.size(); ++j) {m = std::max(m, std::abs(s1[j])); d = std::max(d, std::abs(s1[j] - s2[j]));}
+      EXPECT_LT(d, 1e-8 * m);
+    }
+  }
+  std::vector<Body> dyn{conformal_nav::circle_body(cd(2.5, 3.0), 0.3, 16),
+    conformal_nav::circle_body(cd(6.8, 2.6), 0.25, 16)};
+  auto all = bodies;
+  all.insert(all.end(), dyn.begin(), dyn.end());
+  conformal_nav::DynamicSystem ds(sys, dyn);
+  LineFrameField ref(all, A, B), f(all, A, B, &ds);
+  std::vector<double> g1(f.hole_idx().size(), 1.0);
+  auto s1 = ref.strengths(g1), s2 = f.strengths(g1);
+  double m = 0, d = 0;
+  for (size_t j = 0; j < s1.size(); ++j) {m = std::max(m, std::abs(s1[j])); d = std::max(d, std::abs(s1[j] - s2[j]));}
+  EXPECT_LT(d, 1e-8 * m);
+}
+
+TEST(Live, WarmStartSkipsSearch)
+{
+  Grid g = room(true, true);
+  auto bodies = conformal_nav::bodies_from_grid(g, A, 0.25);
+  auto sys = std::make_shared<conformal_nav::PanelSystem>(bodies);
+  PanelPlanner pl;
+  auto cold = pl.plan(bodies, A, B, &g);
+  ASSERT_TRUE(cold.front().ok);
+  conformal_nav::PlanOptions o;
+  o.system = sys.get();
+  o.init = {{cold.front().gammas, cold.front().theta}};
+  o.refine = false;
+  auto warm = pl.plan(bodies, A + 0.2, B, &g, o);
+  ASSERT_TRUE(warm.front().ok);
+  EXPECT_EQ(warm.size(), 1u);                       // no enumeration, no refinement
+}

@@ -41,6 +41,9 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
 | `lethal_cost` | 253 | cost >= this is an obstacle |
 | `allow_unknown` | true | NO_INFORMATION is free |
 | `window_margin` | 3.0 | window around start / goal (m); <= 0: whole costmap |
+| `live` | true | cached static factorisation + block update for new obstacles + warm start ([live.md](live.md)) |
+| `use_static_layer` | true | static / moving split from the static layer |
+| `use_heading` | true | exit angle from the start orientation |
 
 ## C++ vs Python
 

@@ -127,35 +127,123 @@ def _dlog(t):
         return np.log(t + 1) - np.log(t - 1)
 
 
-class LineFrameField:
-    """Panel field of one query, expressed in the complex (line) frame."""
+NEAR2 = 9.0
 
-    def __init__(self, bodies, A, B):
+
+def panel_geometry(bodies, to_local=lambda z: z):
+    """Midpoints, half-vectors (Complex > Local) and owner body of every panel."""
+    mids, hs, owner = [], [], []
+    for k, b in enumerate(bodies):
+        v = to_local(b.vertices)
+        q = np.roll(v, -1)
+        mids.append((v + q) / 2)
+        hs.append((q - v) / 2)
+        owner.append(np.full(len(v), k))
+    return np.concatenate(mids), np.concatenate(hs), np.concatenate(owner)
+
+
+def psi_unit(zeta, mid, h):
+    """(n_pts, P) stream function of unit-strength panels (mid, h) at zeta."""
+    ah = np.abs(h)
+    t = (np.asarray(zeta)[..., None] - mid) / h
+    a2 = t.real ** 2 + t.imag ** 2
+    near = a2 <= NEAR2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u2 = 1 / (t * t)
+        I = np.log(a2) - (u2 / 3 + u2 * u2 / 10).real
+    if near.any():
+        I[near] = _I(t[near])
+    return -ah / TWO_PI * (2 * np.log(ah) + I)
+
+
+def assemble(mid, h, owner, N):
+    """Boundary system (P + N): Psi(mid_j) - c_owner(j) = rhs, sum_body gamma L = Gamma."""
+    P = len(mid)
+    K = np.zeros((P + N, P + N))
+    K[:P, :P] = psi_unit(mid, mid, h)
+    K[np.arange(P), P + owner] = -1.0
+    L = 2 * np.abs(h)
+    for k in range(N):
+        K[P + k, :P] = np.where(owner == k, L, 0.0)
+    return K
+
+
+class PanelSystem:
+    """Boundary system of a fixed set of bodies in the GLOBAL frame.
+
+    It does not depend on A or B: in the line frame every length is divided by
+    |AB|, which scales the strengths by |AB| and adds a constant to Psi that the
+    per-body constants absorb. So the factorisation is done once per map and
+    every query is a back-substitution (gamma_line = |AB| gamma_global)."""
+
+    def __init__(self, bodies):
+        self.bodies = list(bodies)
+        self.mid, self.h, self.owner = panel_geometry(self.bodies)
+        self.P, self.N = len(self.mid), len(self.bodies)
+        self.lu = lu_factor(assemble(self.mid, self.h, self.owner, self.N))
+
+    def solve(self, rhs):
+        return lu_solve(self.lu, rhs)
+
+
+class DynamicSystem:
+    """Static PanelSystem + moving bodies by block elimination (Schur complement).
+
+    Unknowns / equations of the static part keep their factorisation; per update
+    only the coupling blocks (P_s x P_d) and a small dense solve are new:
+    O(P_s^2 P_d) instead of O((P_s + P_d)^3)."""
+
+    def __init__(self, static: PanelSystem, dynamic):
+        self.static = static
+        self.dynamic = list(dynamic)
+        self.bodies = static.bodies + self.dynamic
+        Ps, Ns = static.P, static.N
+        md, hd, od = panel_geometry(self.dynamic)
+        Pd, Nd = len(md), len(self.dynamic)
+        self.sizes = (Ps, Ns, Pd, Nd)
+        C = np.zeros((Ps + Ns, Pd + Nd))
+        C[:Ps, :Pd] = psi_unit(static.mid, md, hd)          # dynamic panels at static mids
+        R = np.zeros((Pd + Nd, Ps + Ns))
+        R[:Pd, :Ps] = psi_unit(md, static.mid, static.h)    # static panels at dynamic mids
+        D = assemble(md, hd, od, Nd)
+        self.R = R
+        self.SC = static.solve(C)
+        self.lu = lu_factor(D - R @ self.SC)
+
+    def solve(self, rhs):
+        """rhs / result in LineFrameField order: [gamma_s, gamma_d, c_s, c_d]."""
+        Ps, Ns, Pd, Nd = self.sizes
+        b = np.asarray(rhs)
+        bs = np.concatenate([b[:Ps], b[Ps + Pd:Ps + Pd + Ns]])
+        bd = np.concatenate([b[Ps:Ps + Pd], b[Ps + Pd + Ns:]])
+        ys = self.static.solve(bs)
+        ud = lu_solve(self.lu, bd - self.R @ ys)
+        us = ys - self.SC @ ud
+        return np.concatenate([us[:Ps], ud[:Pd], us[Ps:], ud[Pd:]])
+
+
+class LineFrameField:
+    """Panel field of one query, expressed in the complex (line) frame.
+    system: optional PanelSystem / DynamicSystem for the same bodies (reuses
+    the factorisation; otherwise the system is assembled and factorised here)."""
+
+    def __init__(self, bodies, A, B, system=None):
         self.A, self.B = complex(A), complex(B)
         self.frame = Frame.line(A, B)                       # Global > Complex
         self.bodies = bodies
-        mids, hs, owner, outer = [], [], [], []
-        for k, b in enumerate(bodies):
-            v = self.frame.to_local(b.vertices)
-            p, q = v, np.roll(v, -1)
-            mids.append((p + q) / 2)
-            hs.append((q - p) / 2)                          # Complex > Local
-            owner.append(np.full(len(v), k))
-        self.mid = np.concatenate(mids)
-        self.h = np.concatenate(hs)
+        self.mid, self.h, self.owner = panel_geometry(bodies, self.frame.to_local)
         self.ah = np.abs(self.h)
         self.L = 2 * self.ah
-        self.owner = np.concatenate(owner)
         self.P, self.N = len(self.mid), len(bodies)
         self.hole_idx = [k for k, b in enumerate(bodies) if not b.outer]
-        self._solve()
+        self._solve(system)
 
     # -- elementary influences (1-D arrays over panels, broadcast over points)
     # Near panels (|t| <= NEAR) use the exact closed form; far panels use the
     # multipole series (no logarithm of complex numbers):
     #   Log(t+1) - Log(t-1) = 2 (1/t + 1/(3t^3) + 1/(5t^5) + ...)
     #   I(t) = 2 ln|t| - Re(1/(3t^2) + 1/(10t^4)) + ...
-    NEAR2 = 9.0
+    NEAR2 = NEAR2
 
     def _influence(self, zeta, want_psi=True, want_dw=True):
         """(n_pts, P) unit-strength stream function and/or dw/dzeta."""
@@ -194,13 +282,8 @@ class LineFrameField:
         return 1 / zeta + 1 / (1 - zeta)
 
     # -- boundary system
-    def _solve(self):
+    def _solve(self, system=None):
         P, N = self.P, self.N
-        K = np.zeros((P + N, P + N))
-        K[:P, :P] = self._psi_unit(self.mid)
-        K[np.arange(P), P + self.owner] = -1.0
-        for k in range(N):
-            K[P + k, :P] = np.where(self.owner == k, self.L, 0.0)
         # Psi_ss at midpoints, unwrapped along each loop (branch cut of the pair)
         ss = self.psi_ss(self.mid)
         for k in range(N):
@@ -210,7 +293,10 @@ class LineFrameField:
         rhs[:P, 0] = -ss
         for n, k in enumerate(self.hole_idx):
             rhs[P + k, 1 + n] = 1.0                         # unit circulation
-        X = lu_solve(lu_factor(K), rhs)
+        if system is None:
+            X = lu_solve(lu_factor(assemble(self.mid, self.h, self.owner, N)), rhs)
+        else:                                               # global-frame factorisation
+            X = system.solve(rhs) * abs(self.B - self.A)
         self.g0 = X[:P, 0]                                  # Gamma = 0 strengths
         self.gk = X[:P, 1:].T                               # (n_holes, P)
         # circulation scale per hole: 4 pi r_eff U (gamma=1 ~ stagnation pts meet)
@@ -449,14 +535,23 @@ class PanelPlanner:
             out.append(Candidate(np.array(g), p, ok, L, clr, cost, raw, float(th)))
         return out
 
-    def plan(self, A, B, refine=True, top=2, rng=0):
+    def plan(self, A, B, refine=True, top=2, rng=0, bodies=None, system=None, init=None,
+             rel=None, refine_iters=2):
+        """bodies / system: override the map's bodies and reuse a factorisation
+        (conformal_nav.live). init: [(gammas, theta), ...] evaluated first (warm
+        start); the sign enumeration runs only if none of them is valid.
+        rel: hole indices that get a circulation (default: near the A-B line)."""
         A, B = complex(A), complex(B)
-        bodies = self._bodies_for(A) if self.gmap is not None else self.bodies
-        fld = LineFrameField(bodies, A, B)
-        rel = self._relevant(fld, A, B)
+        if bodies is None:
+            bodies = self._bodies_for(A) if self.gmap is not None else self.bodies
+        fld = LineFrameField(bodies, A, B, system=system)
+        rel = self._relevant(fld, A, B) if rel is None else sorted(rel)
         nh = len(fld.hole_idx)
         cands = []
-        for _ in range(3):
+        if init:
+            G = np.array([g for g, _ in init], float).reshape(len(init), nh)
+            cands = sorted(self._evaluate(fld, G, [t for _, t in init]), key=lambda c: c.cost)
+        for _ in range(0 if (cands and cands[0].ok) else 3):
             G = []
             for signs in itertools.product((1.0, -1.0), repeat=len(rel)):
                 g = np.zeros(nh)
@@ -474,7 +569,7 @@ class PanelPlanner:
         if refine:
             r = np.random.default_rng(rng)
             seeds = [c for c in cands[:top] if c.ok] or cands[:1]
-            for it in range(2):
+            for it in range(refine_iters):
                 batch, ths = [], []
                 for c in seeds:
                     s = np.sign(c.gammas[rel])

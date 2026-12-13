@@ -19,6 +19,7 @@ leaves A, ends at B and bends around obstacles.
 | `conformal_nav.grid` | any shape (occupancy grid / ROS map) | sparse Laplace solves on the free cells |
 | `conformal_nav.panel` | any shape (polygons or grid map) | vortex panels on boundaries, path traced in the A-B line frame; 1-D arrays only ([docs/line-frame.md](docs/line-frame.md)) |
 | `conformal_nav.frames` | - | Global > Complex (A-B line) > Local (panel) complex affine frames |
+| `conformal_nav.live` | grid + moving circles | live replanning: cached global factorisation, block update for movers, warm start ([docs/live.md](docs/live.md)) |
 | `conformal_nav.shorten` | grid / polygons | tightens the streamline in its homotopy class with clearance >= c ([docs/shorten.md](docs/shorten.md)) |
 | `ros2/conformal_nav_planner` | Nav2 costmap | C++ port of the panel planner + `nav2_core::GlobalPlanner` plugin ([docs/nav2.md](docs/nav2.md)) |
 
@@ -93,6 +94,14 @@ All parameters: [ros2/conformal_nav_planner/config/nav2_params_snippet.yaml](ros
 C++ vs Python on the benchmark queries: same success (100%) and path length, 3-5x faster
 (median 0.04 s, maze 0.17 s).
 
+## Live replanning
+
+`python3 -m examples.live_demo`: 4 people walking across the office, replanning every 0.2 s.
+The run arrives with no collision, using the warm start 99% of the time. Replan time is 0.09 s
+median in Python vs 0.49 s cold, and 4.7 ms in the C++ plugin ([docs/live.md](docs/live.md)).
+
+![live](docs/img/live_office.gif)
+
 ## Benchmark
 
 90 random queries on 9 maps (office, random, corridor with doors, mazes) vs A*, smoothed A*,
@@ -118,4 +127,5 @@ python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
 - Corridors / mazes: the raw streamline stays mid-corridor (13-19% longer than Theta*);
   tightening (`shorten=0.2`) brings it to 4-7% at 1.5x Theta*'s clearance
 - Speed: 0.1-0.9 s per query in Python (panel), 0.03-0.2 s in C++ (4 threads)
-- Next: dynamic obstacles, 3D
+- Moving obstacles: snapshot + swept capsule over a horizon (no time-parametrised field)
+- Next: 3D

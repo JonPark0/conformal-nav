@@ -6,14 +6,30 @@
 
 #include "nav2_core/planner_exceptions.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
+#include "nav2_costmap_2d/static_layer.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
 
 namespace conformal_nav_planner
 {
 
-using conformal_nav::cd;
 using nav2_util::declare_parameter_if_not_declared;
+
+namespace
+{
+uint64_t fnv(const std::vector<uint8_t> & v, uint64_t h = 1469598103934665603ULL)
+{
+  for (uint8_t b : v) {h = (h ^ b) * 1099511628211ULL;}
+  return h;
+}
+
+cd centroid(const conformal_nav::Loop & l)
+{
+  cd c = 0.0;
+  for (const cd & z : l) {c += z;}
+  return c / static_cast<double>(l.size());
+}
+}  // namespace
 
 conformal_nav::Grid gridFromCostmap(
   const nav2_costmap_2d::Costmap2D & cm, const GridOptions & opt,
@@ -66,12 +82,230 @@ void ConformalNavPlanner::configure(
   grid_opt_.lethal_cost = p("lethal_cost", rclcpp::ParameterValue(253)).as_int();
   grid_opt_.allow_unknown = p("allow_unknown", rclcpp::ParameterValue(true)).as_bool();
   window_margin_ = p("window_margin", rclcpp::ParameterValue(3.0)).as_double();
+  live_ = p("live", rclcpp::ParameterValue(true)).as_bool();
+  use_static_layer_ = p("use_static_layer", rclcpp::ParameterValue(true)).as_bool();
+  use_heading_ = p("use_heading", rclcpp::ParameterValue(true)).as_bool();
   RCLCPP_INFO(
     logger_, "%s: panel_length %.2f, lethal_cost %d, window_margin %.1f",
     name_.c_str(), params_.max_len, grid_opt_.lethal_cost, window_margin_);
 }
 
-void ConformalNavPlanner::cleanup() {costmap_ros_.reset();}
+void ConformalNavPlanner::cleanup()
+{
+  costmap_ros_.reset();
+  cache_ = Live();
+}
+
+// Window cells that are obstacles in the STATIC layer (lethal, inflated by the
+// inscribed radius like the inflation layer does). Without a usable static layer
+// the whole window counts as static.
+conformal_nav::Grid ConformalNavPlanner::staticGrid(
+  const nav2_costmap_2d::Costmap2D & master, const conformal_nav::Grid & g)
+{
+  if (!use_static_layer_) {return g;}
+  auto * layered = costmap_ros_->getLayeredCostmap();
+  std::shared_ptr<nav2_costmap_2d::StaticLayer> sl;
+  for (auto & l : *layered->getPlugins()) {
+    if ((sl = std::dynamic_pointer_cast<nav2_costmap_2d::StaticLayer>(l))) {break;}
+  }
+  if (!sl || sl->getSizeInCellsX() != master.getSizeInCellsX() ||
+    sl->getSizeInCellsY() != master.getSizeInCellsY())
+  {
+    return g;
+  }
+  const int W = static_cast<int>(master.getSizeInCellsX());
+  const unsigned char * c = sl->getCharMap();
+  const double res = master.getResolution();
+  const int i0 = cache_.i0, j0 = cache_.j0;
+  const double r = layered->getInscribedRadius();
+  const int R = static_cast<int>(std::floor(r / res + 1e-9));
+  conformal_nav::Grid st = g;
+  std::fill(st.occ.begin(), st.occ.end(), 0);
+  bool any = false;
+  for (int i = -R; i < g.H + R; ++i) {
+    for (int j = -R; j < g.W + R; ++j) {
+      int mi = i + i0, mj = j + j0;
+      if (mi < 0 || mj < 0 || mi >= static_cast<int>(master.getSizeInCellsY()) || mj >= W) {continue;}
+      if (c[mi * W + mj] != nav2_costmap_2d::LETHAL_OBSTACLE) {continue;}
+      any = true;
+      for (int di = -R; di <= R; ++di) {
+        for (int dj = -R; dj <= R; ++dj) {
+          int a = i + di, b = j + dj;
+          if (a < 0 || b < 0 || a >= g.H || b >= g.W || (di * di + dj * dj) * res * res > r * r + 1e-12) {continue;}
+          st.occ[a * g.W + b] = 1;
+        }
+      }
+    }
+  }
+  return any ? st : g;
+}
+
+// Cached static system + block update for what is new + warm start.
+// Returns no candidates when the live path does not apply (caller plans cold).
+std::vector<conformal_nav::Candidate> ConformalNavPlanner::planLive(
+  const nav2_costmap_2d::Costmap2D & cm, cd A, cd B, double yaw, int sx, int sy, int gx, int gy)
+{
+  using conformal_nav::Body;
+  using conformal_nav::Grid;
+  const double res = cm.getResolution();
+  const int m = static_cast<int>(std::ceil(std::max(window_margin_, 1.0) / res));
+  // window: kept while the goal is the same and the robot stays well inside it
+  const int in = static_cast<int>(std::ceil(0.5 / res));
+  bool keep = cache_.valid && std::abs(B - cache_.goal) < res &&
+    sy >= cache_.i0 + in && sy < cache_.i1 - in && sx >= cache_.j0 + in && sx < cache_.j1 - in;
+  if (!keep) {
+    cache_ = Live();
+    cache_.goal = B;
+    cache_.i0 = std::min(sy, gy) - m; cache_.i1 = std::max(sy, gy) + 1 + m;
+    cache_.j0 = std::min(sx, gx) - m; cache_.j1 = std::max(sx, gx) + 1 + m;
+    cache_.i0 = std::max(cache_.i0, 0); cache_.j0 = std::max(cache_.j0, 0);
+    cache_.i1 = std::min(cache_.i1, static_cast<int>(cm.getSizeInCellsY()));
+    cache_.j1 = std::min(cache_.j1, static_cast<int>(cm.getSizeInCellsX()));
+  }
+  Grid g = gridFromCostmap(cm, grid_opt_, cache_.i0, cache_.j0, cache_.i1, cache_.j1);
+  Grid st = staticGrid(cm, g);
+  int ai, aj, bi, bj;
+  st.to_cell(A, ai, aj);
+  st.to_cell(B, bi, bj);
+  if (st.occupied(ai, aj) || st.occupied(bi, bj)) {return {};}
+
+  // static system: rebuilt only when the static grid of the window changed
+  const uint64_t h = fnv(st.occ, static_cast<uint64_t>(st.W) * 1000003ULL + st.H);
+  stats_.static_reused = cache_.system && h == cache_.hash &&
+    conformal_nav::point_in_polygon(A, cache_.bodies.front().v);
+  if (!stats_.static_reused) {
+    cache_.bodies = conformal_nav::bodies_from_grid(st, A, params_.max_len);
+    if (cache_.bodies.empty() || !cache_.bodies.front().outer) {return {};}
+    cache_.system = std::make_shared<conformal_nav::PanelSystem>(cache_.bodies);
+    cache_.hash = h;
+  }
+
+  // what the master costmap has on top of the static grid: separate bodies.
+  // Cells within one cell of a static obstacle are left to the occupancy check.
+  std::vector<uint8_t> dyn(g.occ.size(), 0);
+  for (int i = 0; i < g.H; ++i) {
+    for (int j = 0; j < g.W; ++j) {
+      if (!g.occ[i * g.W + j] || st.occ[i * g.W + j]) {continue;}
+      bool near_static = false;
+      for (int di = -1; di <= 1 && !near_static; ++di) {
+        for (int dj = -1; dj <= 1; ++dj) {
+          if (st.occupied(i + di, j + dj)) {near_static = true; break;}
+        }
+      }
+      dyn[i * g.W + j] = !near_static;
+    }
+  }
+  std::vector<Body> dyn_bodies;
+  std::vector<uint8_t> seen(dyn.size(), 0);
+  for (int k = 0; k < static_cast<int>(dyn.size()); ++k) {
+    if (!dyn[k] || seen[k]) {continue;}
+    Grid blob = g;                     // blob = the "free component" of the inverted mask
+    for (size_t q = 0; q < dyn.size(); ++q) {blob.occ[q] = !dyn[q];}
+    auto comp = conformal_nav::free_component(blob, k / g.W, k % g.W);
+    bool touches = false;
+    for (size_t q = 0; q < comp.size(); ++q) {
+      if (!comp[q]) {continue;}
+      seen[q] = 1;
+      int i = static_cast<int>(q) / g.W, j = static_cast<int>(q) % g.W;
+      for (int di = -1; di <= 1; ++di) {
+        for (int dj = -1; dj <= 1; ++dj) {
+          if (st.occupied(i + di, j + dj)) {touches = true;}
+        }
+      }
+    }
+    if (touches) {return {};}         // merged with a wall: plan cold
+    for (size_t q = 0; q < dyn.size(); ++q) {blob.occ[q] = !comp[q];}
+    auto loops = conformal_nav::bodies_from_grid(
+      blob, g.origin + g.res * cd(k % g.W + 0.5, k / g.W + 0.5), params_.max_len);
+    if (loops.empty()) {continue;}
+    Body b = loops.front();
+    b.outer = false;
+    if (conformal_nav::point_in_polygon(A, b.v) || conformal_nav::point_in_polygon(B, b.v)) {return {};}
+    dyn_bodies.push_back(b);
+  }
+  stats_.n_dynamic = static_cast<int>(dyn_bodies.size());
+  std::vector<Body> bodies = cache_.bodies;
+  bodies.insert(bodies.end(), dyn_bodies.begin(), dyn_bodies.end());
+  std::unique_ptr<conformal_nav::DynamicSystem> dsys;
+  if (!dyn_bodies.empty()) {
+    dsys = std::make_unique<conformal_nav::DynamicSystem>(cache_.system, dyn_bodies);
+  }
+  const conformal_nav::SystemSolver * sys = dsys ? static_cast<const conformal_nav::SystemSolver *>(dsys.get()) :
+    cache_.system.get();
+
+  // warm start: previous circulation of the same hole (matched by centroid),
+  // both signs for holes that are new near the previous path
+  std::vector<int> holes;
+  for (size_t k = 0; k < bodies.size(); ++k) {if (!bodies[k].outer) {holes.push_back(static_cast<int>(k));}}
+  conformal_nav::PlanOptions opt;
+  opt.system = sys;
+  double theta0 = 0.0;
+  if (use_heading_) {
+    theta0 = std::clamp(std::remainder(yaw - std::arg(B - A), 2 * M_PI), -1.2, 1.2);
+  }
+  if (!cache_.path.empty()) {
+    std::vector<double> base(holes.size(), 0.0);
+    std::vector<int> fresh;
+    for (size_t n = 0; n < holes.size(); ++n) {
+      cd c = centroid(bodies[holes[n]].v);
+      double best = 0.5;
+      int match = -1;
+      for (size_t q = 0; q < cache_.centroid.size(); ++q) {
+        if (std::abs(c - cache_.centroid[q]) < best) {best = std::abs(c - cache_.centroid[q]); match = static_cast<int>(q);}
+      }
+      if (match >= 0) {
+        base[n] = cache_.gamma[match];
+        continue;
+      }
+      double d = 1e9;
+      for (const cd & z : cache_.path) {
+        for (const cd & v : bodies[holes[n]].v) {d = std::min(d, std::abs(z - v));}
+      }
+      if (d < 1.0 && fresh.size() < 4) {fresh.push_back(static_cast<int>(n));}
+    }
+    for (size_t mask = 0; mask < (size_t(1) << fresh.size()); ++mask) {
+      std::vector<double> gm = base;
+      for (size_t b = 0; b < fresh.size(); ++b) {gm[fresh[b]] = (mask >> b & 1) ? -1.0 : 1.0;}
+      for (double dt : {0.0, -0.15, 0.15}) {opt.init.emplace_back(gm, theta0 + dt);}
+      for (double f : {0.7, 1.4}) {
+        std::vector<double> gs = gm;
+        for (double & x : gs) {x *= f;}
+        opt.init.emplace_back(gs, theta0);
+      }
+    }
+    for (size_t n = 0; n < holes.size(); ++n) {if (base[n] != 0.0) {opt.rel.push_back(static_cast<int>(n));}}
+    opt.rel.insert(opt.rel.end(), fresh.begin(), fresh.end());
+    opt.use_rel = true;
+    opt.refine = false;
+  } else if (use_heading_) {
+    opt.init.emplace_back(std::vector<double>(holes.size(), 0.0), theta0);
+  }
+  conformal_nav::PanelPlanner planner(params_);
+  auto cands = planner.plan(bodies, A, B, &g, opt);
+  stats_.warm = !opt.use_rel ? false : (!cands.empty() && cands.front().ok);
+  if (cands.empty() || !cands.front().ok) {
+    conformal_nav::PlanOptions cold;
+    cold.system = sys;
+    cands = planner.plan(bodies, A, B, &g, cold);
+    stats_.warm = false;
+  }
+  if (cands.empty() || !cands.front().ok) {return cands;}
+  conformal_nav::Candidate & best = cands.front();
+  cache_.centroid.clear();
+  cache_.gamma.clear();
+  for (size_t n = 0; n < holes.size(); ++n) {
+    cache_.centroid.push_back(centroid(bodies[holes[n]].v));
+    cache_.gamma.push_back(n < best.gammas.size() ? best.gammas[n] : 0.0);
+  }
+  cache_.path = best.path;
+  cache_.valid = true;
+  if (params_.shorten > 0) {
+    conformal_nav::SDF sdf(g);
+    auto p = conformal_nav::shorten(best.path, sdf, params_.shorten);
+    if (p != best.path) {best.stream = best.path; best.path = p; best.length = conformal_nav::path_length(p);}
+  }
+  return cands;
+}
 void ConformalNavPlanner::activate() {}
 void ConformalNavPlanner::deactivate() {}
 
@@ -109,7 +343,21 @@ nav_msgs::msg::Path ConformalNavPlanner::createPlan(
     int m = window_margin_ > 0 ? static_cast<int>(std::ceil(window_margin_ / cm->getResolution())) :
       std::max(H, W);
     conformal_nav::PanelPlanner planner(params_);
-    while (true) {
+    stats_ = LiveStats();
+    if (live_) {
+      conformal_nav::Grid g0 = gridFromCostmap(*cm, grid_opt_, sy, sx, sy + 1, sx + 1);
+      if (g0.occ[0]) {throw nav2_core::StartOccupied("start is in an obstacle");}
+      conformal_nav::Grid g1 = gridFromCostmap(*cm, grid_opt_, gy, gx, gy + 1, gx + 1);
+      if (g1.occ[0]) {throw nav2_core::GoalOccupied("goal is in an obstacle");}
+      if (cancel_checker && cancel_checker()) {
+        throw nav2_core::PlannerCancelled("planner was cancelled");
+      }
+      const double yaw = 2.0 * std::atan2(start.pose.orientation.z, start.pose.orientation.w);
+      cands = planLive(*cm, A, B, yaw, sx, sy, gx, gy);
+      stats_.live = !cands.empty() && cands.front().ok;
+      if (!stats_.live) {cache_ = Live();}
+    }
+    while (!stats_.live) {
       if (cancel_checker && cancel_checker()) {
         throw nav2_core::PlannerCancelled("planner was cancelled");
       }
