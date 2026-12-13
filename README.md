@@ -49,6 +49,22 @@ python3 -m examples.demo_analytic   # -> out/*.png
 python3 -m examples.demo_grid       # -> out/grid_office.png
 ```
 
+## Benchmark
+
+90 random queries on 6 maps vs A*, smoothed A*, NavFn-like A* and Theta*
+(details: [docs/benchmark.md](docs/benchmark.md)):
+
+| method | length / straight | min clear [m] | max kappa [1/m] | time [s] |
+|---|---|---|---|---|
+| astar_smooth | 1.055 | 0.203 | 5.5 | 0.006 |
+| navfn_smooth | 1.106 | 0.600 | 5.8 | 0.030 |
+| theta_star | 1.007 | 0.180 | 4.4 | 0.039 |
+| conformal | 1.031 | 0.361 | 2.2 | 0.643 |
+
+```
+python3 -m examples.benchmark --maps 5 --queries 15
+```
+
 ## Known limits / roadmap
 
 - Path is smooth but not length-optimal (Gamma optimisation only shortens within the field family)
