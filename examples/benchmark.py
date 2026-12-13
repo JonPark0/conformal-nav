@@ -7,6 +7,7 @@ Methods
   theta_star     : Theta* any-angle path (near-Euclidean-shortest reference)
   grid           : this project, grid Laplace solver (homotopy enumeration + Gamma refinement)
   panel          : this project, line-frame panel solver (1-D arrays, no grid)
+  panel_enum     : panel with the old 2^k circulation-sign enumeration (no coarse A*)
   panel_short    : panel + tightening in its homotopy class (clearance 0.2 m)
 
 Metrics: success, length, min/mean clearance to raw (un-inflated) obstacles,
@@ -31,7 +32,8 @@ from examples.demo_grid import office
 RES = 0.05
 ROBOT_R = 0.15
 OUT = os.path.join(os.path.dirname(__file__), "..", "out", "bench")
-METHODS = ["astar", "astar_smooth", "navfn_smooth", "theta_star", "grid", "panel", "panel_short"]
+METHODS = ["astar", "astar_smooth", "navfn_smooth", "theta_star", "grid", "panel_enum", "panel",
+           "panel_short"]
 SHORTEN = 0.2
 OURS = "panel_short"
 
@@ -160,6 +162,7 @@ def main():
         raw_dist = ndimage.distance_transform_edt(~raw) * RES
         planner = Planner(gm)
         panel = {"panel": PanelPlanner(gmap=gm),
+                 "panel_enum": PanelPlanner(gmap=gm, homotopy="enumerate"),
                  "panel_short": PanelPlanner(gmap=gm, shorten=SHORTEN)}
         queries = sample_queries(gm, rng, args.queries)
         t = time.perf_counter()
@@ -242,7 +245,7 @@ def main():
         fig, ax = plt.subplots(figsize=(11, 7))
         ext = (0, gm.W * RES, 0, gm.H * RES)
         ax.imshow(gm.occ, origin="lower", extent=ext, cmap="Greys", alpha=0.8)
-        for (m, p), c in zip(paths.items(), ["C1", "C2", "C3", "C4", "C5", "b", "m"]):
+        for (m, p), c in zip(paths.items(), ["C1", "C2", "C3", "C4", "C5", "y", "b", "m"]):
             ax.plot(p.real, p.imag, color=c, lw=3 if m.startswith("panel") else 1.6, label=m)
         ax.plot(A.real, A.imag, "go", ms=10); ax.plot(B.real, B.imag, "r*", ms=15)
         ax.legend(fontsize=8); ax.set_aspect("equal"); ax.set_title(f"example query ({grp})")

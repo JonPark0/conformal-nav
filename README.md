@@ -113,6 +113,21 @@ larger clearance (0.30 vs 0.21 m), max curvature 1.6 vs 7.1, but 2.5 s vs 0.8 s 
 
 ![3d](docs/img/3d_paths.png)
 
+## Homotopy class without 2^k enumeration
+
+Each obstacle near the path can be passed on either side, and enumerating the circulation signs
+costs 2^k traces. The planner instead takes the class from a coarse grid A* path: close the
+path back along A-B, read the side of every hole (an even-odd parity test), set the signs, then
+add the k single-sign flips. That is O(k) candidates
+([docs/homotopy.md](docs/homotopy.md), `python3 -m examples.homotopy_scaling`).
+
+| pillars near A-B | hybrid [s] | 2^k enumeration [s] |
+|---|---|---|
+| 6 | 0.28 | 2.31 |
+| 10 | 0.89 | 11.79 |
+| 12 | 1.48 | 54.75 |
+| 24 | 2.78 | - |
+
 ## Benchmark
 
 90 random queries on 9 maps (office, random, corridor with doors, mazes) vs A*, smoothed A*,
@@ -120,12 +135,13 @@ NavFn-like A* and Theta* (details: [docs/benchmark.md](docs/benchmark.md)), medi
 
 | method | success | length / straight | min clear [m] | max kappa [1/m] | time [s] |
 |---|---|---|---|---|---|
-| astar_smooth | 100% | 1.069 | 0.180 | 5.8 | 0.007 |
-| navfn_smooth | 100% | 1.156 | 0.450 | 5.8 | 0.033 |
-| theta_star | 100% | 1.020 | 0.180 | 6.2 | 0.057 |
-| grid | 100% | 1.057 | 0.316 | 2.6 | 0.556 |
-| panel | 100% | 1.056 | 0.335 | 2.0 | 0.180 |
-| panel_short (c = 0.2 m) | 100% | 1.034 | 0.269 | 4.6 | 0.253 |
+| astar_smooth | 100% | 1.069 | 0.180 | 5.8 | 0.011 |
+| navfn_smooth | 100% | 1.156 | 0.450 | 5.8 | 0.049 |
+| theta_star | 100% | 1.020 | 0.180 | 6.2 | 0.087 |
+| grid | 100% | 1.057 | 0.316 | 2.6 | 0.789 |
+| panel_enum (2^k signs) | 100% | 1.059 | 0.335 | 1.9 | 0.233 |
+| panel (hybrid) | 100% | 1.053 | 0.343 | 1.9 | 0.238 |
+| panel_short (c = 0.2 m) | 100% | 1.035 | 0.269 | 4.6 | 0.297 |
 
 ```
 python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
@@ -134,7 +150,8 @@ python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
 ## Known limits / roadmap
 
 - Path is smooth but not length-optimal (Gamma optimisation only shortens within the field family)
-- 2^N sign enumeration -> restricted to holes in a corridor around A-B
+- Homotopy class from a coarse grid A* + single sign flips (O(k)); the 2^k enumeration is only
+  a fallback
 - Corridors / mazes: the raw streamline stays mid-corridor (13-19% longer than Theta*);
   tightening (`shorten=0.2`) brings it to 4-7% at 1.5x Theta*'s clearance
 - Speed: 0.1-0.9 s per query in Python (panel), 0.03-0.2 s in C++ (4 threads)

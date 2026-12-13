@@ -416,6 +416,61 @@ def _seg_dist(pts, a, b):
     return np.min(np.abs(pts[:, None] - (a + t * ab)), axis=1)
 
 
+def _inside_point(v):
+    """A point inside polygon v (line-frame complex), away from the real axis."""
+    from matplotlib.path import Path
+    poly = Path(np.c_[v.real, v.imag])
+    lo, hi = v.real.min(), v.real.max()
+    blo, bhi = v.imag.min(), v.imag.max()
+    gx, gy = np.meshgrid(np.linspace(lo, hi, 9)[1:-1], np.linspace(blo, bhi, 9)[1:-1])
+    q = (gx + 1j * gy).ravel()
+    ins = q[poly.contains_points(np.c_[q.real, q.imag])]
+    if len(ins) == 0:
+        return np.mean(v)
+    return ins[np.argmax(np.abs(ins.imag))]
+
+
+def _parity(loop, p):
+    """Even-odd crossing parity of closed polyline `loop` around point p."""
+    a, b = loop, np.roll(loop, -1)
+    cross = (a.imag > p.imag) != (b.imag > p.imag)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x = a.real + (p.imag - a.imag) * (b.real - a.real) / (b.imag - a.imag)
+    return int(np.sum(cross & (x > p.real))) % 2
+
+
+def homotopy_signs(fld, path, near=1.0):
+    """Circulation signs that put the streamline in the homotopy class of `path`.
+
+    In the line frame (A = 0, B = 1) close the path back along the A-B segment.
+    A hole lies between the path and the line iff the loop encloses it (odd
+    parity at a point inside the hole); the path passes above an inside point p
+    iff (p below the line and not enclosed) or (p above the line and enclosed).
+    Gamma = -1 sends the streamline above a hole, +1 below.
+    Holes get a sign if they are enclosed, or near the path or the A-B segment;
+    the others keep Gamma = 0. Returns (gammas, indices with a sign).
+    Cost: O(holes * path length), no enumeration."""
+    z = fld.frame.to_local(np.asarray(path, complex))
+    loop = np.concatenate([z, [1.0 + 0j, 0.0 + 0j]])
+    nh = len(fld.hole_idx)
+    g = np.zeros(nh)
+    rel = []
+    L = abs(fld.B - fld.A)
+    zn = z[:: max(1, len(z) // 400)]
+    for n, k in enumerate(fld.hole_idx):
+        v = fld.frame.to_local(fld.bodies[k].vertices)
+        p = _inside_point(v)
+        enclosed = _parity(loop, p) == 1
+        d_line = np.min(np.abs(v - np.clip(v.real, 0, 1))) * L
+        d_path = np.min(np.abs(v[:, None] - zn[None, :])) * L
+        if not (enclosed or d_line < near or d_path < near):
+            continue
+        above = (p.imag < 0) != enclosed
+        g[n] = -1.0 if above else 1.0
+        rel.append(n)
+    return g, rel
+
+
 @dataclass
 class Candidate:
     gammas: np.ndarray
@@ -437,9 +492,14 @@ class PanelPlanner:
     """Planner on polygons (from a grid map, or given directly)."""
 
     def __init__(self, bodies=None, gmap=None, max_len=0.25, w_curv=0.2, min_clear=None,
-                 corridor=None, tune_exit=True, shorten=None):
+                 corridor=None, tune_exit=True, shorten=None, homotopy="hybrid"):
         """shorten: clearance (m) for tightening the best streamline in its
-        homotopy class (conformal_nav.shorten); None keeps the streamline."""
+        homotopy class (conformal_nav.shorten); None keeps the streamline.
+        homotopy: how the circulation signs (the homotopy class) are chosen:
+          "hybrid"    - from a coarse grid A* path (one candidate, polynomial),
+                        falling back to enumeration if it does not give a valid path
+          "enumerate" - all 2^k sign combinations of the holes near the A-B line"""
+        self.homotopy = homotopy
         self.tune_exit = tune_exit
         self.shorten = shorten
         self._sdf = None
@@ -463,6 +523,55 @@ class PanelPlanner:
         if not hasattr(self, "_lab"):
             self._lab, _ = ndimage.label(~self.gmap.occ)
         return self._lab[self.gmap.to_cell(A)]
+
+    @staticmethod
+    def _seeds(cands, top):
+        """Best valid candidates of `top` different homotopy classes (sign patterns)."""
+        out, seen = [], set()
+        for c in cands:
+            if not c.ok:
+                continue
+            key = tuple(np.sign(c.gammas).astype(int))
+            if key not in seen:
+                seen.add(key)
+                out.append(c)
+            if len(out) == top:
+                break
+        return out or cands[:1]
+
+    def _near_tol(self):
+        return 4 * self.max_len
+
+    def _coarse_path(self, A, B, bodies):
+        """Shortest 8-connected grid path (any homotopy class information we need)."""
+        from .baselines import astar
+        gm = self.gmap
+        if gm is None:
+            gm = self._raster(bodies, A, B)
+        return astar(gm, A, B)
+
+    def _raster(self, bodies, A, B):
+        rc = getattr(self, "_raster_cache", None)
+        if rc is not None and rc[0] is bodies and all(rc[2] <= z.real <= rc[3] and rc[4] <= z.imag <= rc[5]
+                                                       for z in (A, B)):
+            return rc[1]
+        from matplotlib.path import Path
+        from .grid import GridMap
+        res = 0.5 * self.max_len
+        allv = np.concatenate([b.vertices for b in bodies] + [np.array([A, B])])
+        lo = complex(allv.real.min(), allv.imag.min()) - 2 * res
+        hi = complex(allv.real.max(), allv.imag.max()) + 2 * res
+        W = int(np.ceil((hi - lo).real / res)); H = int(np.ceil((hi - lo).imag / res))
+        jj, ii = np.meshgrid(np.arange(W), np.arange(H))
+        c = lo + res * ((jj + 0.5) + 1j * (ii + 0.5))
+        xy = np.c_[c.real.ravel(), c.imag.ravel()]
+        occ = np.zeros(H * W, bool)
+        for b in bodies:
+            ins = Path(np.c_[b.vertices.real, b.vertices.imag]).contains_points(xy)
+            occ |= ~ins if b.outer else ins
+        gm = GridMap(occ.reshape(H, W), res, origin=lo)
+        self._raster_cache = (bodies, gm, lo.real + res, hi.real - res, lo.imag + res, hi.imag - res)
+        return gm
 
     def _relevant(self, fld, A, B):
         cor = self.corridor if self.corridor is not None else 0.25
@@ -551,6 +660,37 @@ class PanelPlanner:
         if init:
             G = np.array([g for g, _ in init], float).reshape(len(init), nh)
             cands = sorted(self._evaluate(fld, G, [t for _, t in init]), key=lambda c: c.cost)
+        self.last_mode = "warm" if (cands and cands[0].ok) else None
+        if self.homotopy == "hybrid" and not (cands and cands[0].ok):
+            coarse = self._coarse_path(A, B, bodies)
+            if coarse is not None:
+                g, hrel = homotopy_signs(fld, coarse, near=self._near_tol())
+                self.last_coarse = coarse
+                # one homotopy class, a small batch of magnitudes and exit angles
+                # (0 and the coarse path's initial heading in the line frame)
+                zc = fld.frame.to_local(coarse)
+                d = np.abs(zc - zc[0]) * abs(B - A)
+                j = min(np.searchsorted(d, 0.5), len(zc) - 1)
+                th0 = float(np.clip(np.angle(zc[j] - zc[0]), -1.2, 1.2)) if self.tune_exit else 0.0
+                scales = (0.4, 1.0, 2.2)
+                ths = (0.0, th0) if abs(th0) > 0.05 else (0.0,)
+                G = [g * f for f in scales for _ in ths]
+                T = [t for _ in scales for t in ths]
+                # neighbouring classes: flip one sign at a time (k more traces, not 2^k)
+                for n in hrel:
+                    for f in (0.6, 1.6):
+                        gf = g * f
+                        gf[n] = -gf[n]
+                        G.append(gf)
+                        T.append(0.0)
+                G = np.array(G)
+                new = self._evaluate(fld, G, T)
+                cands = sorted(cands + new, key=lambda c: c.cost)
+                if cands[0].ok:
+                    rel = sorted(set(hrel))
+                    self.last_mode = "hybrid"
+        if not (cands and cands[0].ok):
+            self.last_mode = "enumerate"
         for _ in range(0 if (cands and cands[0].ok) else 3):
             G = []
             for signs in itertools.product((1.0, -1.0), repeat=len(rel)):
@@ -568,7 +708,7 @@ class PanelPlanner:
             rel = sorted(set(rel) | more)
         if refine:
             r = np.random.default_rng(rng)
-            seeds = [c for c in cands[:top] if c.ok] or cands[:1]
+            seeds = self._seeds(cands, top)
             for it in range(refine_iters):
                 batch, ths = [], []
                 for c in seeds:
@@ -589,7 +729,7 @@ class PanelPlanner:
                     break
                 new = self._evaluate(fld, np.array(batch), ths)
                 cands = sorted(cands + new, key=lambda c: c.cost)
-                seeds = [c for c in cands[:top] if c.ok] or cands[:1]
+                seeds = self._seeds(cands, top)
         if self.shorten is not None and cands and cands[0].ok:
             self._tighten(cands[0], bodies)
         return cands, fld, rel
