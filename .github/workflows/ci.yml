@@ -22,7 +22,24 @@ jobs:
       - uses: ros-tooling/setup-ros@v0.7
         with:
           required-ros-distributions: jazzy
-      - uses: ros-tooling/action-ros-ci@v0.4
-        with:
-          package-name: conformal_nav_planner
-          target-ros2-distro: jazzy
+      - uses: actions/checkout@v4
+      # explicit steps instead of action-ros-ci: its environment carried a broken
+      # ROS_AUTOMATIC_DISCOVERY_RANGE value and sourcing setup.sh left PYTHONPATH /
+      # LD_LIBRARY_PATH unset on some runs
+      - name: build and test
+        shell: bash
+        env:
+          ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+        run: |
+          set -eo pipefail
+          mkdir -p ros_ws/src
+          ln -s "$GITHUB_WORKSPACE/ros2/conformal_nav_planner" ros_ws/src/
+          cd ros_ws
+          sudo rosdep init 2>/dev/null || true
+          rosdep update --rosdistro jazzy
+          source /opt/ros/jazzy/setup.bash
+          test -n "$AMENT_PREFIX_PATH" && python3 -c "import ament_package"
+          rosdep install --from-paths src --ignore-src -y --rosdistro jazzy
+          colcon build --event-handlers console_cohesion+
+          colcon test --event-handlers console_direct+
+          colcon test-result --verbose
