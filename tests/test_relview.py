@@ -1,29 +1,28 @@
 import numpy as np
 
-from conformal_nav.relview import folded_fraction, relative_warp, unroll
-
-
-def test_straight_path_is_identity():
-    A, B = 1 + 1j, 5 + 3j
-    path = A + (B - A) * np.linspace(0, 1, 30)
-    Z, Zw = relative_warp((60, 80), 0.1, 0j, path, A, B)
-    assert np.abs(Zw - Z).max() < 1e-9
-
-
-def test_bent_path_maps_onto_segment():
-    A, B = 1 + 2j, 7 + 2j
-    t = np.linspace(0, 1, 200)
-    path = A + (B - A) * t + 1.0j * np.sin(np.pi * t)          # bump of 1 m
-    Z, Zw = relative_warp((40, 80), 0.1, 0j, path, A, B)
-    # the node under the top of the bump goes onto the A-B line
-    i, j = int(round(3.0 / 0.1)), int(round(4.0 / 0.1))
-    assert abs(Zw[i, j].imag - 2.0) < 0.1
-    assert folded_fraction(Zw) == 0.0
-    assert np.abs(Zw[0] - Z[0]).max() < 1e-12                    # border fixed
+from conformal_nav.relview import coverage, unroll
 
 
 def test_unroll_straight():
     path = np.linspace(0, 4, 50) + 1j
-    s, n, X, fold = unroll(path, 0.5, 0.05)
-    assert abs(s[-1] - 4) < 1e-9 and not fold.any()
-    assert np.allclose(X[-1].imag, 1.5) and np.allclose(X[0].imag, 0.5)
+    s, n, X, overlap = unroll(path, 0.5, 0.05)
+    assert abs(s[-1] - 4) < 1e-9 and not overlap.any()
+    assert np.allclose(X[-1].imag, 1.5) and np.allclose(X[0].imag, 0.5)   # n > 0 is left
+
+
+def test_unroll_arc_true_length_and_overlap():
+    th = np.linspace(0, np.pi, 400)
+    path = 2 * np.exp(1j * (np.pi - th))                 # half circle r = 2, clockwise
+    s, n, X, overlap = unroll(path, 1.0, 0.02, smooth=0.05)
+    assert abs(s[-1] - 2 * np.pi) < 1e-3
+    mid = len(s) // 2
+    # right side (n < 0) faces the centre of a clockwise arc: at n = -1 the point is 1 m from it
+    assert abs(abs(X[0, mid]) - 1.0) < 0.02 and not overlap.any()
+    s, n, X, overlap = unroll(path, 2.5, 0.02, smooth=0.05)
+    assert overlap[0, mid] and not overlap[-1, mid]     # beyond the radius on the inner side
+
+
+def test_coverage():
+    X = np.array([[0.05 + 0.05j, 0.95 + 0.15j]])
+    m = coverage((4, 10), 0.1, 0j, X)
+    assert m.sum() == 2 and m[0, 0] and m[1, 9]

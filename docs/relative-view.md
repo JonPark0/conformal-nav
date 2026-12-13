@@ -1,51 +1,30 @@
-# Map seen relative to the path
+# Surroundings seen relative to the path
 
 `python3 -m examples.relative_view` (`conformal_nav.relview`).
 
 The planner keeps the A-B line straight and bends space so the path goes around obstacles.
-This view does the reverse: the planned path is pulled straight onto A-B, and the whole map
-(walls, obstacles, free space) moves with it. The result shows the map as seen from the path.
+This view goes the other way. A strip of +-R (default 1 m) around the planned path is unrolled:
+the path becomes a horizontal line at its true length, and the walls and obstacles beside it
+come along. Nothing outside the strip is drawn.
 
-[warp_view](../examples/warp_view.py) shows only the band of streamlines around the path; its
-w-plane collapses every obstacle to a slit. This view keeps obstacles as obstacles.
+- Point (s, n) of the strip is P(s) + n N(s): P is the path at arclength s, N is the left unit
+  normal smoothed along the path over R, so the strip bends gently in tight turns.
+- Above the line is the left side of the robot, below it the right side.
+- Where n * kappa >= 1 (beyond the radius of curvature of the smoothed frame), the strip
+  overlaps itself. These samples are hatched.
+- Long paths wrap over several rows of 14 m.
 
-## 1. Whole-map warp (`relative_warp`)
-
-The view is built from a displacement field D on the grid nodes:
-
-| where | D |
-|---|---|
-| on the path | (straight position) - (path position); the path point at arclength s goes to A + s/len * (B - A) |
-| on the map border | 0: the frame stays put (`--free-border` lets it move) |
-| elsewhere | harmonic (Laplace solve on the grid): the smoothest field with those values |
-
-The occupancy cells are drawn on the displaced nodes. The white 0.5 m reference grid shows how
-much each region is stretched or squeezed.
+| map | path length | x straight | overlap |
+|---|---|---|---|
+| office | 11.8 m | 1.15 | 0.0% |
+| corridor with doors | 14.7 m | 1.35 | 0.0% |
+| maze | 41.6 m | 3.23 | 1.3% |
 
 ![office](img/relative_office.png)
-![office gif](img/relative_office.gif)
 ![corridor](img/relative_corridor.png)
-
-Folded cells (the map overlapping itself) on these maps:
-
-| map | path / straight | folded cells |
-|---|---|---|
-| office | 1.15 | 0.01% |
-| corridor with doors | 1.35 | 0.07% |
-| maze | 3.23 | 13% |
-
-The maze path is 3.2 times longer than A-B. Squeezing it onto the segment folds the map, so the
-whole-map warp only suits paths of moderate length:
-
 ![maze](img/relative_maze.png)
+![maze unrolling](img/relative_maze.gif)
 
-## 2. Unrolled corridor (`unroll`)
-
-For winding paths, a strip of +-1 m around the path is unrolled at its true arclength. Point
-(s, n) is at P(s) + n N(s), where N(s) is the path normal smoothed over the strip width. The
-result is the corridor as seen by the robot driving along the path: walls on the left above,
-walls on the right below. Hatched cells lie beyond the local radius of curvature, where the
-strip overlaps itself (1.3% on the maze).
-
-![maze unrolled](img/unrolled_maze.png)
-![maze unrolling](img/unrolled_maze.gif)
+[warp_view](../examples/warp_view.py) shows the field's own coordinates (streamlines x
+equipotentials) around the path; there, obstacles collapse to slits. This view keeps them as
+they are.

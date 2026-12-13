@@ -95,13 +95,13 @@ All parameters: [ros2/conformal_nav_planner/config/nav2_params_snippet.yaml](ros
 C++ vs Python on the benchmark queries: same success (100%) and path length, 3-5x faster
 (median 0.04 s, maze 0.17 s).
 
-## Map relative to the path
+## Surroundings relative to the path
 
-`python3 -m examples.relative_view`: the path is pulled straight onto A-B and the whole map
-(walls, obstacles) follows by a smooth harmonic warp. For long winding paths, a corridor strip
-is instead unrolled at true length ([docs/relative-view.md](docs/relative-view.md)).
+`python3 -m examples.relative_view`: a strip of +-1 m around the path is unrolled. The path
+becomes a horizontal line at its true length, and the walls and obstacles beside it come along
+([docs/relative-view.md](docs/relative-view.md)).
 
-![relative](docs/img/relative_office.png)
+![relative](docs/img/relative_maze.png)
 
 ## Live replanning
 
