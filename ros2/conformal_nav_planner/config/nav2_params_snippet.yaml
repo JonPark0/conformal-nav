@@ -8,7 +8,8 @@ planner_server:
       panel_length: 0.25        # boundary panel length (m)
       curvature_weight: 0.2     # cost = length + w * sum(turn^2)
       min_clearance: 0.0        # reject paths closer than this to an obstacle edge (m)
-      corridor: 0.25            # holes within this band of A-B (fraction of |AB|) get a circulation
+      hybrid_homotopy: true     # homotopy class from a coarse grid A* (O(k) candidates); false: 2^k sign enumeration
+      corridor: 0.25            # enumeration only: holes within this band of A-B (fraction of |AB|)
       tune_exit: true           # also search the exit angle at the start
       refine: true
       shorten_clearance: 0.2    # tighten the streamline in its homotopy class, keeping >= this (m); 0: off

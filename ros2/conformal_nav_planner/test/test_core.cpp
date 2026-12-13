@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 #include "conformal_nav_planner/core.hpp"
 
@@ -242,4 +244,52 @@ TEST(Live, WarmStartSkipsSearch)
   auto warm = pl.plan(bodies, A + 0.2, B, &g, o);
   ASSERT_TRUE(warm.front().ok);
   EXPECT_EQ(warm.size(), 1u);                       // no enumeration, no refinement
+}
+
+// ------------------------------------------------------------------ hybrid homotopy
+TEST(Hybrid, SignsMatchSide)
+{
+  std::vector<Body> bodies{conformal_nav::circle_body(cd(5.0, 0.0), 0.8)};
+  LineFrameField f(bodies, cd(1.0, 0.0), cd(9.0, 0.0));
+  std::vector<int> rel;
+  std::vector<cd> above{cd(1, 0), cd(5, 1.5), cd(9, 0)}, below{cd(1, 0), cd(5, -1.5), cd(9, 0)};
+  EXPECT_EQ(conformal_nav::homotopy_signs(f, above, 1.0, rel)[0], -1.0);
+  EXPECT_EQ(conformal_nav::homotopy_signs(f, below, 1.0, rel)[0], 1.0);
+  // and the field agrees: Gamma = -1 passes above
+  auto tr = f.trace({-1.0});
+  ASSERT_TRUE(tr.done);
+  EXPECT_GT(y_at(tr.path, 5.0), 0.8);
+}
+
+TEST(Hybrid, ManyPillarsNoEnumeration)
+{
+  // 14 x 6 m room, 16 pillars along the A-B line: 2^16 sign patterns
+  Grid g;
+  g.res = 0.05;
+  g.W = 280;
+  g.H = 120;
+  g.occ.assign(g.W * g.H, 0);
+  std::vector<cd> pillars;
+  for (int k = 0; k < 16; ++k) {
+    pillars.emplace_back(1.5 + 11.0 * k / 15.0, 3.0 + 0.5 * std::sin(1.7 * k));
+  }
+  for (int i = 0; i < g.H; ++i) {
+    for (int j = 0; j < g.W; ++j) {
+      cd c = g.res * cd(j + 0.5, i + 0.5);
+      bool wall = i < 2 || j < 2 || i >= g.H - 2 || j >= g.W - 2;
+      bool pil = false;
+      for (const cd & p : pillars) {pil = pil || std::abs(c - p) < 0.2;}
+      g.occ[i * g.W + j] = wall || pil;
+    }
+  }
+  conformal_nav::PlannerParams pp;
+  PanelPlanner hybrid(pp);
+  auto t0 = std::chrono::steady_clock::now();
+  auto c = hybrid.plan(g, cd(0.6, 3.0), cd(13.4, 3.0));
+  double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  ASSERT_FALSE(c.empty());
+  EXPECT_TRUE(c.front().ok);
+  EXPECT_LT(c.front().length, 1.2 * 12.8);
+  std::printf("hybrid, 16 pillars: %.3f s, %zu candidates\n", dt, c.size());
+  EXPECT_LT(c.size(), 200u);           // no 2^k enumeration
 }

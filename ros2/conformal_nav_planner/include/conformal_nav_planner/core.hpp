@@ -196,6 +196,8 @@ struct PlannerParams
   bool refine = true;
   unsigned seed = 0;
   double shorten = 0.0;       // > 0: tighten the best path with this clearance (m)
+  bool hybrid = true;         // homotopy class from a coarse grid A* (needs a grid);
+                              // false: enumerate 2^k circulation signs
 };
 
 // Live replanning hooks (see conformal_nav/live.py)
@@ -234,5 +236,13 @@ private:
 };
 
 std::vector<cd> densify(const std::vector<cd> & p, double ds);
+
+// 8-connected A* on the grid (cell centres, A and B as end points); empty if none.
+std::vector<cd> grid_astar(const Grid & g, cd A, cd B);
+
+// Circulation signs that put the streamline in the homotopy class of `path`
+// (see conformal_nav.panel.homotopy_signs). `rel` gets the holes with a sign.
+std::vector<double> homotopy_signs(
+  const LineFrameField & f, const std::vector<cd> & path, double near, std::vector<int> & rel);
 
 }  // namespace conformal_nav

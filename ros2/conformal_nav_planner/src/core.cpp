@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <queue>
 #include <limits>
 #include <set>
 
@@ -569,6 +570,117 @@ std::vector<Candidate> PanelPlanner::evaluate(
   return out;
 }
 
+std::vector<cd> grid_astar(const Grid & g, cd A, cd B)
+{
+  int si, sj, ti, tj;
+  g.to_cell(A, si, sj);
+  g.to_cell(B, ti, tj);
+  if (g.occupied(si, sj) || g.occupied(ti, tj)) {return {};}
+  const int n = g.W * g.H;
+  std::vector<double> gs(n, kInf);
+  std::vector<int> parent(n, -1);
+  std::vector<uint8_t> closed(n, 0);
+  auto h = [&](int i, int j) {
+      const double di = std::abs(i - ti), dj = std::abs(j - tj);
+      return std::max(di, dj) + (std::sqrt(2.0) - 1.0) * std::min(di, dj);
+    };
+  using Q = std::pair<double, int>;
+  std::priority_queue<Q, std::vector<Q>, std::greater<Q>> open;
+  const int s = si * g.W + sj, t = ti * g.W + tj;
+  gs[s] = 0.0;
+  open.emplace(h(si, sj), s);
+  while (!open.empty()) {
+    const int u = open.top().second;
+    open.pop();
+    if (closed[u]) {continue;}
+    if (u == t) {break;}
+    closed[u] = 1;
+    const int ui = u / g.W, uj = u % g.W;
+    for (int di = -1; di <= 1; ++di) {
+      for (int dj = -1; dj <= 1; ++dj) {
+        if (!di && !dj) {continue;}
+        const int vi = ui + di, vj = uj + dj;
+        if (g.occupied(vi, vj)) {continue;}
+        if (di && dj && (g.occupied(ui + di, uj) || g.occupied(ui, uj + dj))) {continue;}
+        const int v = vi * g.W + vj;
+        const double ng = gs[u] + ((di && dj) ? std::sqrt(2.0) : 1.0);
+        if (ng < gs[v]) {
+          gs[v] = ng;
+          parent[v] = u;
+          open.emplace(ng + h(vi, vj), v);
+        }
+      }
+    }
+  }
+  if (parent[t] < 0 && t != s) {return {};}
+  std::vector<cd> out;
+  for (int u = t; u >= 0; u = parent[u]) {
+    out.push_back(g.origin + g.res * cd(u % g.W + 0.5, u / g.W + 0.5));
+  }
+  std::reverse(out.begin(), out.end());
+  out.front() = A;
+  out.back() = B;
+  return out;
+}
+
+namespace
+{
+// a point inside polygon v (line frame), as far from the real axis as possible
+cd inside_point(const Loop & v)
+{
+  double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
+  cd mean(0.0, 0.0);
+  for (const cd & z : v) {
+    x0 = std::min(x0, z.real()); x1 = std::max(x1, z.real());
+    y0 = std::min(y0, z.imag()); y1 = std::max(y1, z.imag());
+    mean += z;
+  }
+  bool found = false;
+  cd best = mean / static_cast<double>(v.size());
+  for (int a = 1; a < 8; ++a) {
+    for (int b = 1; b < 8; ++b) {
+      cd q(x0 + (x1 - x0) * a / 8.0, y0 + (y1 - y0) * b / 8.0);
+      if (point_in_polygon(q, v) && (!found || std::abs(q.imag()) > std::abs(best.imag()))) {
+        best = q;
+        found = true;
+      }
+    }
+  }
+  return best;
+}
+}  // namespace
+
+std::vector<double> homotopy_signs(
+  const LineFrameField & f, const std::vector<cd> & path, double near, std::vector<int> & rel)
+{
+  const auto & holes = f.hole_idx();
+  const double L = std::abs(f.to_global(1.0) - f.to_global(0.0));
+  Loop loop;
+  loop.reserve(path.size() + 2);
+  for (const cd & z : path) {loop.push_back(f.to_local(z));}
+  loop.emplace_back(1.0, 0.0);
+  loop.emplace_back(0.0, 0.0);
+  const size_t stride = std::max<size_t>(1, path.size() / 400);
+  std::vector<double> g(holes.size(), 0.0);
+  rel.clear();
+  for (size_t n = 0; n < holes.size(); ++n) {
+    Loop v;
+    for (const cd & z : f.bodies()[holes[n]].v) {v.push_back(f.to_local(z));}
+    const cd p = inside_point(v);
+    const bool enclosed = point_in_polygon(p, loop);     // even-odd parity
+    double d_line = kInf, d_path = kInf;
+    for (const cd & z : v) {
+      d_line = std::min(d_line, std::abs(z - cd(std::clamp(z.real(), 0.0, 1.0), 0.0)));
+      for (size_t i = 0; i < path.size(); i += stride) {d_path = std::min(d_path, std::abs(z - loop[i]));}
+    }
+    if (!(enclosed || d_line * L < near || d_path * L < near)) {continue;}
+    const bool above = (p.imag() < 0) != enclosed;
+    g[n] = above ? -1.0 : 1.0;                            // -1: streamline passes above
+    rel.push_back(static_cast<int>(n));
+  }
+  return g;
+}
+
 std::vector<Candidate> PanelPlanner::plan(const Grid & grid, cd A, cd B) const
 {
   auto cands = plan(bodies_from_grid(grid, A, p_.max_len), A, B, &grid);
@@ -621,6 +733,47 @@ std::vector<Candidate> PanelPlanner::plan(
     cands = evaluate(f, G, T, grid);
     std::stable_sort(cands.begin(), cands.end(), by_cost);
   }
+  // hybrid: the homotopy class of a coarse grid A* path, one batch of
+  // magnitudes x exit angles; enumeration below only if that gives nothing valid
+  if (p_.hybrid && grid != nullptr && !(!cands.empty() && cands.front().ok)) {
+    const auto coarse = grid_astar(*grid, A, B);
+    if (!coarse.empty()) {
+      std::vector<int> hrel;
+      const auto g = homotopy_signs(f, coarse, 4 * p_.max_len, hrel);
+      double th0 = 0.0;
+      if (p_.tune_exit) {
+        size_t j = 0;
+        while (j + 1 < coarse.size() && std::abs(coarse[j] - coarse[0]) < 0.5) {++j;}
+        th0 = std::clamp(std::arg(f.to_local(coarse[j]) - f.to_local(coarse[0])), -1.2, 1.2);
+      }
+      std::vector<double> ths{0.0};
+      if (std::abs(th0) > 0.05) {ths.push_back(th0);}
+      std::vector<std::vector<double>> G;
+      std::vector<double> T;
+      for (double fac : {0.4, 1.0, 2.2}) {
+        for (double th : ths) {
+          std::vector<double> gg = g;
+          for (double & x : gg) {x *= fac;}
+          G.push_back(gg);
+          T.push_back(th);
+        }
+      }
+      // neighbouring classes: flip one sign at a time (O(k) traces, not 2^k)
+      for (int n : hrel) {
+        for (double fac : {0.6, 1.6}) {
+          std::vector<double> gg = g;
+          for (double & x : gg) {x *= fac;}
+          gg[n] = -gg[n];
+          G.push_back(gg);
+          T.push_back(0.0);
+        }
+      }
+      auto ev = evaluate(f, G, T, grid);
+      cands.insert(cands.end(), ev.begin(), ev.end());
+      std::stable_sort(cands.begin(), cands.end(), by_cost);
+      if (cands.front().ok) {rel = std::set<int>(hrel.begin(), hrel.end());}
+    }
+  }
   for (int round = 0; round < ((!cands.empty() && cands.front().ok) ? 0 : 3); ++round) {
     std::vector<int> r(rel.begin(), rel.end());
     std::vector<std::vector<double>> G;
@@ -654,10 +807,16 @@ std::vector<Candidate> PanelPlanner::plan(
     std::mt19937 rng(p_.seed);
     std::normal_distribution<double> N01(0.0, 1.0);
     std::vector<int> r(rel.begin(), rel.end());
+    // best valid candidates of p_.top different homotopy classes (sign patterns)
     auto seeds_of = [&]() {
         std::vector<Candidate> s;
-        for (int i = 0; i < p_.top && i < static_cast<int>(cands.size()); ++i) {
-          if (cands[i].ok) {s.push_back(cands[i]);}
+        std::set<std::vector<int>> seen;
+        for (const Candidate & c : cands) {
+          if (!c.ok) {continue;}
+          std::vector<int> key(c.gammas.size());
+          for (size_t i = 0; i < key.size(); ++i) {key[i] = (c.gammas[i] > 0) - (c.gammas[i] < 0);}
+          if (seen.insert(key).second) {s.push_back(c);}
+          if (static_cast<int>(s.size()) == p_.top) {break;}
         }
         if (s.empty()) {s.push_back(cands.front());}
         return s;

@@ -17,9 +17,11 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
    border acts as a wall. `StartOccupied` / `GoalOccupied` when the end points are in obstacles.
 3. Free component of the start (4-connected) -> boundary loops (marching-squares points,
    Douglas-Peucker, split into panels of `panel_length`).
-4. Panel system (one dense LU per query), homotopy candidates (signs of Gamma for holes near
-   A-B, adaptive relevance), Gamma / exit-angle refinement; candidates are traced in parallel
-   (OpenMP, `OMP_NUM_THREADS`).
+4. Panel system (one dense LU per query). Homotopy class: the Gamma signs come from a coarse
+   8-connected grid A* path (`hybrid_homotopy`, [homotopy.md](homotopy.md)), plus single sign
+   flips. If none of those is valid, the 2^k sign enumeration of the holes near A-B runs as a
+   fallback. Then Gamma / exit-angle refinement. Candidates are traced in parallel (OpenMP,
+   `OMP_NUM_THREADS`).
 5. No valid streamline in the window -> window doubled, up to the whole costmap, then
    `NoValidPathCouldBeFound`. `cancel_checker` is polled between windows (`PlannerCancelled`).
 6. Tightening (`shorten_clearance` > 0): the streamline is pulled taut in its homotopy class
@@ -34,7 +36,8 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
 | `panel_length` | 0.25 | boundary panel length (m) |
 | `curvature_weight` | 0.2 | cost = length + w * sum(turn^2) |
 | `min_clearance` | 0.0 | reject candidates closer than this to a panel (m) |
-| `corridor` | 0.25 | holes within this band around A-B (fraction of AB) get a circulation |
+| `hybrid_homotopy` | true | homotopy class (Gamma signs) from a coarse grid A* path, O(k) candidates; false: 2^k enumeration ([homotopy.md](homotopy.md)) |
+| `corridor` | 0.25 | enumeration only: holes within this band around A-B (fraction of AB) get a circulation |
 | `tune_exit` | true | also search the exit angle at the start |
 | `refine` | true | Gamma / exit-angle refinement |
 | `shorten_clearance` | 0.2 | tighten the streamline in its homotopy class with this clearance (m); 0: off ([shorten.md](shorten.md)) |
@@ -52,15 +55,17 @@ Same 90 benchmark queries (`python -m examples.cpp_crosscheck --cli .../conforma
 
 | impl | success | length / straight | min clear [m] | max kappa [1/m] | time [s] |
 |---|---|---|---|---|---|
-| Python | 100% | 1.056 | 0.335 | 2.0 | 0.174 |
-| C++ | 100% | 1.058 | 0.335 | 1.9 | 0.040 |
+| Python | 100% | 1.053 | 0.343 | 1.9 | 0.248 |
+| C++ | 100% | 1.052 | 0.316 | 2.0 | 0.045 |
 
 | map | Python [s] | C++ [s] | speed-up |
 |---|---|---|---|
-| office | 0.145 | 0.042 | 3x |
-| random | 0.137 | 0.029 | 5x |
-| corridor | 0.196 | 0.050 | 4x |
-| maze | 0.870 | 0.174 | 5x |
+| office | 0.209 | 0.036 | 6x |
+| random | 0.215 | 0.039 | 6x |
+| corridor | 0.377 | 0.079 | 5x |
+| maze | 0.960 | 0.243 | 4x |
+
+Both use the hybrid homotopy selection ([homotopy.md](homotopy.md)).
 
 Time is dominated by the streamline traces (O(panels) per step); the LU of the panel system
 is ~10-20% on mazes (~900 panels).
