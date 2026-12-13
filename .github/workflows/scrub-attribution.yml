@@ -11,7 +11,7 @@ on:
     types: [opened, edited, reopened]
   issue_comment:
     types: [created, edited]
-  pull_request_target:          # base-branch code only; PR code is never run
+  pull_request:                 # same-repo PRs; scripts are checked out from the default branch
     types: [opened, edited, reopened, synchronize]
   pull_request_review:
     types: [submitted, edited]
