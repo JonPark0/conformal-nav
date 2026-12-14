@@ -21,7 +21,7 @@ B, with obstacle boundaries as streamlines. The path is one streamline. In the w
   plugin replans in milliseconds with moving obstacles.
 
 How it works: [docs/theory.md](docs/theory.md). Documentation site:
-<https://jonpark0.github.io/conformal-nav/>.
+<https://jonpark0.github.io/conformal-nav/> (with an [interactive demo](https://jonpark0.github.io/conformal-nav/demo/): drag A, B and circles, flip circulation signs).
 
 ## Quick start
 

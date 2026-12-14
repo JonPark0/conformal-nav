@@ -25,6 +25,6 @@ come along. Nothing outside the strip is drawn.
 ![maze](img/relative_maze.png)
 ![maze unrolling](img/relative_maze.gif)
 
-[warp_view](../examples/warp_view.py) shows the field's own coordinates (streamlines x
+[warp_view](https://github.com/JonPark0/conformal-nav/blob/main/examples/warp_view.py) shows the field's own coordinates (streamlines x
 equipotentials) around the path; there, obstacles collapse to slits. This view keeps them as
 they are.

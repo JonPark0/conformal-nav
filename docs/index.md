@@ -14,7 +14,7 @@ it is a straight line.
 |---|---|
 | [How it works](theory.md) | complex potential, panels, circulation, homotopy class, glossary |
 | [Scenarios and benchmarks](scenarios.md) | one property per map, optimal-path yardstick, potential field, MovingAI maps |
-| [Interactive demo](demo/index.html) | drag A, B and the obstacles in the browser |
+| [Interactive demo](demo/index.html) | drag A, B and the obstacles in the browser (screenshot below) |
 | [Nav2 plugin](nav2.md) | C++ global planner for ROS 2 Jazzy |
 | [Related work](related-work.md) | harmonic potentials, stream functions, homotopy classes |
 
@@ -30,3 +30,5 @@ it is a straight line.
 - [Random benchmark](benchmark.md)
 
 Source: <https://github.com/JonPark0/conformal-nav> (Apache-2.0).
+
+![demo](img/demo.png)
