@@ -47,6 +47,11 @@ Package: `ros2/conformal_nav_planner` (ament_cmake, ROS 2 Jazzy, Nav2 1.3).
 | `live` | true | cached static factorisation + block update for new obstacles + warm start ([live.md](live.md)) |
 | `use_static_layer` | true | static / moving split from the static layer |
 | `use_heading` | true | exit angle from the start orientation |
+| `speed.enabled` | false | cost = travel time, speed-dependent circulations; publish the speed mask / importance ([speed-focus.md](speed-focus.md)) |
+| `speed.v_max`, `a_acc`, `a_brake`, `a_lat` | 1.0, 0.5, 0.8, 0.6 | speed / acceleration limits (m/s, m/s^2) |
+| `speed.margin`, `speed.v_min` | 0.05, 0.05 | clearance where the limit reaches v_min (m); crawl speed (m/s) |
+| `speed.publish_mask`, `speed.mask_width` | true, 0.3 | `<name>/speed_mask` + `<name>/speed_filter_info` for Nav2's SpeedFilter; strip half-width (m) |
+| `focus.publish_importance`, `focus.margin` | true, 2.0 | `<name>/importance` (0..100) around the path + margin (m) |
 
 ## C++ vs Python
 

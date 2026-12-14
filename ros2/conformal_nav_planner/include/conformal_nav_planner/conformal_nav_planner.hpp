@@ -7,6 +7,8 @@
 #include "conformal_nav_planner/core.hpp"
 #include "nav2_core/global_planner.hpp"
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
+#include "nav2_msgs/msg/costmap_filter_info.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
@@ -56,6 +58,8 @@ public:
     std::function<bool()> cancel_checker) override;
 
   const LiveStats & lastStats() const {return stats_;}
+  // speed profile of the last plan (empty unless speed.enabled)
+  const conformal_nav::SpeedProfile & lastProfile() const {return profile_;}
 
 private:
   struct Live
@@ -86,6 +90,14 @@ private:
   bool live_ = true, use_static_layer_ = true, use_heading_ = true;
   Live cache_;
   LiveStats stats_;
+
+  // speed profile -> Nav2 SpeedFilter mask; map importance for SLAM
+  void publishFocus(const nav2_costmap_2d::Costmap2D & cm, const std::vector<cd> & path);
+  double mask_width_ = 0.3, focus_margin_ = 2.0;
+  bool publish_mask_ = true, publish_importance_ = true;
+  conformal_nav::SpeedProfile profile_;
+  rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr mask_pub_, imp_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<nav2_msgs::msg::CostmapFilterInfo>::SharedPtr info_pub_;
 };
 
 }  // namespace conformal_nav_planner

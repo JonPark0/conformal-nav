@@ -86,6 +86,29 @@ void ConformalNavPlanner::configure(
   live_ = p("live", rclcpp::ParameterValue(true)).as_bool();
   use_static_layer_ = p("use_static_layer", rclcpp::ParameterValue(true)).as_bool();
   use_heading_ = p("use_heading", rclcpp::ParameterValue(true)).as_bool();
+  auto & lim = params_.limits;
+  params_.speed = p("speed.enabled", rclcpp::ParameterValue(false)).as_bool();
+  lim.v_max = p("speed.v_max", rclcpp::ParameterValue(lim.v_max)).as_double();
+  lim.a_acc = p("speed.a_acc", rclcpp::ParameterValue(lim.a_acc)).as_double();
+  lim.a_brake = p("speed.a_brake", rclcpp::ParameterValue(lim.a_brake)).as_double();
+  lim.a_lat = p("speed.a_lat", rclcpp::ParameterValue(lim.a_lat)).as_double();
+  lim.margin = p("speed.margin", rclcpp::ParameterValue(lim.margin)).as_double();
+  lim.v_min = p("speed.v_min", rclcpp::ParameterValue(lim.v_min)).as_double();
+  publish_mask_ = p("speed.publish_mask", rclcpp::ParameterValue(true)).as_bool();
+  mask_width_ = p("speed.mask_width", rclcpp::ParameterValue(0.3)).as_double();
+  publish_importance_ = p("focus.publish_importance", rclcpp::ParameterValue(true)).as_bool();
+  focus_margin_ = p("focus.margin", rclcpp::ParameterValue(2.0)).as_double();
+  if (params_.speed) {
+    auto latched = rclcpp::QoS(1).transient_local().reliable();
+    if (publish_mask_) {
+      mask_pub_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(name + "/speed_mask", latched);
+      info_pub_ = node->create_publisher<nav2_msgs::msg::CostmapFilterInfo>(
+        name + "/speed_filter_info", latched);
+    }
+    if (publish_importance_) {
+      imp_pub_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(name + "/importance", latched);
+    }
+  }
   RCLCPP_INFO(
     logger_, "%s: panel_length %.2f, lethal_cost %d, window_margin %.1f",
     name_.c_str(), params_.max_len, grid_opt_.lethal_cost, window_margin_);
@@ -303,12 +326,109 @@ std::vector<conformal_nav::Candidate> ConformalNavPlanner::planLive(
   if (params_.shorten > 0) {
     conformal_nav::SDF sdf(g);
     auto p = conformal_nav::shorten(best.path, sdf, params_.shorten);
-    if (p != best.path) {best.stream = best.path; best.path = p; best.length = conformal_nav::path_length(p);}
+    bool keep = p != best.path;
+    if (keep && params_.speed) {          // keep the tight path only if faster
+      auto clr = [&sdf](cd z) {return std::max(sdf.eval(z), 0.0);};
+      keep = conformal_nav::speed_profile(p, clr, params_.limits).time() <
+        conformal_nav::speed_profile(best.path, clr, params_.limits).time();
+    }
+    if (keep) {best.stream = best.path; best.path = p; best.length = conformal_nav::path_length(p);}
   }
   return cands;
 }
-void ConformalNavPlanner::activate() {}
-void ConformalNavPlanner::deactivate() {}
+void ConformalNavPlanner::activate()
+{
+  if (mask_pub_) {mask_pub_->on_activate();}
+  if (info_pub_) {info_pub_->on_activate();}
+  if (imp_pub_) {imp_pub_->on_activate();}
+}
+
+void ConformalNavPlanner::deactivate()
+{
+  if (mask_pub_) {mask_pub_->on_deactivate();}
+  if (info_pub_) {info_pub_->on_deactivate();}
+  if (imp_pub_) {imp_pub_->on_deactivate();}
+}
+
+// Speed profile of `path` (clearance from the planning grid), then
+//  - speed_mask: OccupancyGrid in the costmap frame for Nav2's SpeedFilter
+//    (type SPEED_FILTER_PERCENT): a strip of half-width mask_width along the
+//    path holds 100 * min(v_clear, v_curv) / v_max (0 = no limit elsewhere).
+//    The acceleration ramps are left to the controller.
+//  - importance: OccupancyGrid (0..100) of the obstacle surfaces near the path
+//    that matter for it (conformal_nav/focus.py, proximity term), for SLAM.
+void ConformalNavPlanner::publishFocus(const nav2_costmap_2d::Costmap2D & cm, const std::vector<cd> & path)
+{
+  double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+  for (const cd & z : path) {
+    x0 = std::min(x0, z.real()); x1 = std::max(x1, z.real());
+    y0 = std::min(y0, z.imag()); y1 = std::max(y1, z.imag());
+  }
+  const double res = cm.getResolution();
+  const int j0 = static_cast<int>(std::floor((x0 - focus_margin_ - cm.getOriginX()) / res));
+  const int i0 = static_cast<int>(std::floor((y0 - focus_margin_ - cm.getOriginY()) / res));
+  const int j1 = static_cast<int>(std::ceil((x1 + focus_margin_ - cm.getOriginX()) / res));
+  const int i1 = static_cast<int>(std::ceil((y1 + focus_margin_ - cm.getOriginY()) / res));
+  conformal_nav::Grid g = gridFromCostmap(cm, grid_opt_, i0, j0, i1, j1);
+  conformal_nav::SDF sdf(g);
+  auto clr = [&sdf](cd z) {return std::max(sdf.eval(z), 0.0);};
+  profile_ = conformal_nav::speed_profile(path, clr, params_.limits);
+  const auto & P = profile_;
+  const auto stamp = clock_->now();
+  auto header_grid = [&](nav_msgs::msg::OccupancyGrid & m, const conformal_nav::Grid & gg) {
+      m.header.frame_id = global_frame_;
+      m.header.stamp = stamp;
+      m.info.resolution = static_cast<float>(gg.res);
+      m.info.width = gg.W;
+      m.info.height = gg.H;
+      m.info.origin.position.x = gg.origin.real();
+      m.info.origin.position.y = gg.origin.imag();
+      m.info.origin.orientation.w = 1.0;
+      m.data.assign(static_cast<size_t>(gg.W) * gg.H, 0);
+    };
+  if (mask_pub_ && mask_pub_->is_activated()) {
+    // whole costmap, so that the SpeedFilter sees one mask for any robot position
+    conformal_nav::Grid full;
+    full.W = static_cast<int>(cm.getSizeInCellsX());
+    full.H = static_cast<int>(cm.getSizeInCellsY());
+    full.res = res;
+    full.origin = cd(cm.getOriginX(), cm.getOriginY());
+    nav_msgs::msg::OccupancyGrid m;
+    header_grid(m, full);
+    const int r = static_cast<int>(std::ceil(mask_width_ / res));
+    for (size_t k = 0; k < P.points.size(); ++k) {
+      const double v = std::min(P.v_clear[k], P.v_curv[k]);
+      const int8_t pct = static_cast<int8_t>(std::clamp(std::lround(100.0 * v / params_.limits.v_max), 1L, 100L));
+      int ci, cj;
+      full.to_cell(P.points[k], ci, cj);
+      for (int di = -r; di <= r; ++di) {
+        for (int dj = -r; dj <= r; ++dj) {
+          if (di * di + dj * dj > r * r || !full.in_bounds(ci + di, cj + dj)) {continue;}
+          int8_t & c = m.data[(ci + di) * full.W + cj + dj];
+          c = c == 0 ? pct : std::min(c, pct);
+        }
+      }
+    }
+    mask_pub_->publish(m);
+    nav2_msgs::msg::CostmapFilterInfo info;
+    info.header = m.header;
+    info.type = 1;                                  // SPEED_FILTER_PERCENT
+    info.filter_mask_topic = mask_pub_->get_topic_name();
+    info.base = 0.0f;
+    info.multiplier = 1.0f;
+    info_pub_->publish(info);
+  }
+  if (imp_pub_ && imp_pub_->is_activated()) {
+    GridOptions lethal = grid_opt_;
+    lethal.lethal_cost = nav2_costmap_2d::LETHAL_OBSTACLE;
+    conformal_nav::Grid occ = gridFromCostmap(cm, lethal, i0, j0, i1, j1);
+    auto imp = conformal_nav::importance(occ, P, params_.limits);
+    nav_msgs::msg::OccupancyGrid m;
+    header_grid(m, occ);
+    for (size_t c = 0; c < imp.size(); ++c) {m.data[c] = static_cast<int8_t>(std::lround(100.0 * imp[c]));}
+    imp_pub_->publish(m);
+  }
+}
 
 nav_msgs::msg::Path ConformalNavPlanner::createPlan(
   const geometry_msgs::msg::PoseStamped & start,
@@ -379,6 +499,7 @@ nav_msgs::msg::Path ConformalNavPlanner::createPlan(
       m *= 2;
       RCLCPP_DEBUG(logger_, "%s: widening window to %d cells", name_.c_str(), m);
     }
+    if (params_.speed && !cands.empty() && cands.front().ok) {publishFocus(*cm, cands.front().path);}
   }
   if (cands.empty() || !cands.front().ok) {
     throw nav2_core::NoValidPathCouldBeFound("no streamline from start reaches the goal");

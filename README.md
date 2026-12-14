@@ -136,6 +136,19 @@ add the k single-sign flips. That is O(k) candidates
 | 12 | 1.48 | 54.75 |
 | 24 | 2.78 | - |
 
+## Speed profile and map importance
+
+The path is a line in arc length; in time it is stretched where the robot must slow down
+(clearance: stop within the free space; bends: lateral acceleration; acceleration limits).
+`PanelPlanner(speed=Limits())` chooses the streamline by travel time and raises the
+circulation of the obstacles that slow it down, so how much each obstacle warps the space
+depends on the robot's speed and accelerations: 5-24% less travel time than the length cost.
+The same profile ranks the obstacle surfaces that matter for the path (map importance, e.g.
+where SLAM should scan more). The Nav2 plugin publishes a SpeedFilter mask and the importance
+grid ([docs/speed-focus.md](docs/speed-focus.md), `python3 -m examples.slam_focus`).
+
+![focus](docs/img/focus_corridor.png)
+
 ## Benchmark
 
 90 random queries on 9 maps (office, random, corridor with doors, mazes) vs A*, smoothed A*,
@@ -164,4 +177,5 @@ python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
   tightening (`shorten=0.2`) brings it to 4-7% at 1.5x Theta*'s clearance
 - Speed: 0.1-0.9 s per query in Python (panel), 0.03-0.2 s in C++ (4 threads)
 - Moving obstacles: snapshot + swept capsule over a horizon (no time-parametrised field)
-- Next: 3D
+- Speed / importance: point-mass speed profile (no robot dynamics model); the SLAM use of the
+  importance map is shown in a toy model only

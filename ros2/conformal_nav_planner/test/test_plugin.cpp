@@ -202,3 +202,45 @@ TEST_F(Fixture, LiveMovingObstacleByBlockUpdate)
   }
   std::cout << "[timing] mean replan: live " << t_live << " ms, cold " << t_cold << " ms\n";
 }
+
+TEST_F(Fixture, SpeedMaskAndImportance)
+{
+  node->declare_parameter("Speed.speed.enabled", true);
+  conformal_nav_planner::ConformalNavPlanner planner;
+  planner.configure(node, "Speed", nullptr, costmap);
+  node->configure();
+  node->activate();
+  planner.activate();
+  auto sub_node = std::make_shared<rclcpp::Node>("focus_listener");
+  nav_msgs::msg::OccupancyGrid::SharedPtr mask, imp;
+  nav2_msgs::msg::CostmapFilterInfo::SharedPtr info;
+  auto qos = rclcpp::QoS(1).transient_local().reliable();
+  auto s1 = sub_node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+    "Speed/speed_mask", qos, [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {mask = m;});
+  auto s2 = sub_node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+    "Speed/importance", qos, [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {imp = m;});
+  auto s3 = sub_node->create_subscription<nav2_msgs::msg::CostmapFilterInfo>(
+    "Speed/speed_filter_info", qos, [&](nav2_msgs::msg::CostmapFilterInfo::SharedPtr m) {info = m;});
+  auto path = planner.createPlan(pose(0.5, 2.0), pose(7.5, 2.0), nullptr);
+  ASSERT_GT(path.poses.size(), 10u);
+  const auto & pr = planner.lastProfile();
+  ASSERT_FALSE(pr.v.empty());
+  EXPECT_GT(pr.time(), 7.0);               // 7 m at <= 1 m/s
+  rclcpp::executors::SingleThreadedExecutor ex;
+  ex.add_node(sub_node);
+  auto t0 = std::chrono::steady_clock::now();
+  while ((!mask || !imp || !info) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) {
+    ex.spin_some(std::chrono::milliseconds(50));
+  }
+  ASSERT_TRUE(mask && imp && info);
+  EXPECT_EQ(info->type, 1);
+  EXPECT_EQ(mask->info.width, costmap->getCostmap()->getSizeInCellsX());
+  int lo = 101, n = 0;
+  for (int8_t v : mask->data) {if (v > 0) {lo = std::min<int>(lo, v); ++n;}}
+  EXPECT_GT(n, 100);
+  EXPECT_LT(lo, 100);                      // slower than v_max somewhere (next to the disk)
+  int imax = 0;
+  for (int8_t v : imp->data) {imax = std::max<int>(imax, v);}
+  EXPECT_GT(imax, 10);
+  planner.deactivate();
+}

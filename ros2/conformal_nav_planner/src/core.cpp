@@ -566,6 +566,11 @@ std::vector<Candidate> PanelPlanner::evaluate(
     }
     k.length = L;
     k.cost = k.ok ? L + p_.w_curv * curv : kInf;
+    if (k.ok && p_.speed) {
+      const auto & bodies = f.bodies();
+      auto clr = [&bodies](cd z) {return polygon_clearance(bodies, z);};
+      k.time = k.cost = speed_profile(k.path, clr, p_.limits).time();
+    }
   }
   return out;
 }
@@ -688,7 +693,15 @@ std::vector<Candidate> PanelPlanner::plan(const Grid & grid, cd A, cd B) const
     SDF sdf(grid);
     Candidate & c = cands.front();
     auto p = shorten(c.path, sdf, p_.shorten);
-    if (p.size() != c.path.size() || p != c.path) {
+    bool keep = p.size() != c.path.size() || p != c.path;
+    if (keep && p_.speed) {                // keep the tight path only if faster
+      SDF s2(grid);
+      auto clr = [&s2](cd z) {return std::max(s2.eval(z), 0.0);};
+      const double t = speed_profile(p, clr, p_.limits).time();
+      keep = t < speed_profile(c.path, clr, p_.limits).time();
+      if (keep) {c.time = c.cost = t;}
+    }
+    if (keep) {
       c.stream = c.path;
       c.path = p;
       c.length = path_length(p);
@@ -854,6 +867,7 @@ std::vector<Candidate> PanelPlanner::plan(
       seeds = seeds_of();
     }
   }
+  if (p_.speed && p_.refine && opt.refine) {speed_boost(f, cands, grid);}
   return cands;
 }
 

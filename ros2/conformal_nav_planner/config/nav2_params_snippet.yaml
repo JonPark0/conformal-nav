@@ -19,3 +19,10 @@ planner_server:
       live: true                # reuse the static factorisation, block-update new obstacles, warm start
       use_static_layer: true    # static / moving split from the costmap's static layer
       use_heading: true         # exit angle = start orientation
+      speed.enabled: false      # cost = travel time; publish speed_mask (SpeedFilter) and importance
+      speed.v_max: 1.0          # m/s
+      speed.a_acc: 0.5          # m/s^2
+      speed.a_brake: 0.8        # m/s^2 (also: stop within the clearance)
+      speed.a_lat: 0.6          # m/s^2 in bends
+      speed.mask_width: 0.3     # half-width of the speed mask strip (m)
+      focus.publish_importance: true
