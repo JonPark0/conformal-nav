@@ -90,6 +90,8 @@ Per map type (success over all queries; medians over queries solved by all):
 | maze (20) | panel_short | 100% | 1.089 | 0.269 | 6.7 | 1.196 |
 
 
+![boxplots](img/bench_boxplots.png)
+
 | office | corridor | maze |
 |---|---|---|
 | ![](img/bench_example_office.png) | ![](img/bench_example_corridor.png) | ![](img/bench_example_maze.png) |

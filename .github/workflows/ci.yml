@@ -16,6 +16,18 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
 
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mkdocs-material>=9.5,<10"
+      - run: mkdocs build --strict
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+
   ros2:
     runs-on: ubuntu-24.04
     steps:

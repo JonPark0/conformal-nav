@@ -1,0 +1,55 @@
+site_name: conformal-nav
+site_description: Keep the line from A to B straight; warp the space instead.
+site_url: https://jonpark0.github.io/conformal-nav/
+repo_url: https://github.com/JonPark0/conformal-nav
+repo_name: JonPark0/conformal-nav
+edit_uri: edit/main/docs/
+copyright: Copyright 2026 JonPark0 - Apache-2.0
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+  palette:
+    - scheme: default
+      primary: indigo
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - scheme: slate
+      primary: indigo
+      toggle: {icon: material/brightness-4, name: Light mode}
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - toc: {permalink: true}
+  - pymdownx.arithmatex: {generic: true}
+  - pymdownx.superfences
+  - pymdownx.highlight
+
+extra_javascript:
+  - js/mathjax.js
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - Home: index.md
+  - Interactive demo: demo/index.html
+  - Theory:
+      - How it works: theory.md
+      - Line frame and panels: line-frame.md
+      - Homotopy class: homotopy.md
+      - Related work: related-work.md
+  - Usage:
+      - Tightening: shorten.md
+      - Speed and focus: speed-focus.md
+      - Live replanning: live.md
+      - Relative view: relative-view.md
+      - 3D prototype: 3d.md
+  - Results:
+      - Scenarios: scenarios.md
+      - Random benchmark: benchmark.md
+  - ROS 2:
+      - Nav2 plugin: nav2.md
