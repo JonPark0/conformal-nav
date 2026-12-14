@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>conformal-nav | interactive demo</title>
+<style>
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #222; background: #fafafa; }
+  header { padding: 10px 16px; background: #3f51b5; color: #fff; }
+  header a { color: #fff; }
+  main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; }
+  canvas { background: #fff; border: 1px solid #ccc; touch-action: none; max-width: 100%; }
+  aside { flex: 1 1 260px; max-width: 420px; }
+  label { display: block; margin: 6px 0; }
+  button { margin: 2px 4px 2px 0; }
+  code { background: #eee; padding: 0 3px; }
+  #info { white-space: pre; font: 12px monospace; background: #fff; border: 1px solid #ddd; padding: 6px; }
+</style>
+</head>
+<body>
+<header><b>conformal-nav</b> interactive demo &middot; <a href="../">docs</a></header>
+<main>
+<canvas id="c" width="840" height="560"></canvas>
+<aside>
+  <p>Ideal flow: a <b>source at A</b>, a <b>sink at B</b>, every circle a solid body
+  (circle theorem). The robot path is one streamline. Each circle carries a circulation
+  &Gamma;; its <b>sign picks the side</b> the flow passes on.</p>
+  <ul>
+    <li>Drag <b>A</b>, <b>B</b> or a circle.</li>
+    <li><b>Click</b> a circle: flip &Gamma; sign (+ / &minus;). <b>Shift+click</b>: &Gamma; = 0.</li>
+    <li><b>Double-click</b> empty space: add a circle. <b>Alt+click</b> a circle: remove.</li>
+    <li>Mouse wheel over a circle: radius.</li>
+  </ul>
+  <label><input type="checkbox" id="fam" checked> streamline family (exit angles)</label>
+  <label><input type="checkbox" id="auto"> auto: try every &Gamma; sign pattern, keep the shortest</label>
+  <label>|&Gamma;| <input type="range" id="g" min="0.2" max="2" step="0.05" value="1"> <span id="gv">1.00</span></label>
+  <button id="rand">random circles</button><button id="reset">reset</button>
+  <div id="info"></div>
+  <p>Closed-form circles only (<code>conformal_nav.analytic</code>); the full planner uses
+  panels on arbitrary occupancy maps. See <a href="../theory/">How it works</a>.</p>
+</aside>
+</main>
+<script>
+"use strict";
+// ---- complex helpers: [re, im] ----
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1]], sub=(a,b)=>[a[0]-b[0],a[1]-b[1]];
+const mul=(a,b)=>[a[0]*b[0]-a[1]*b[1],a[0]*b[1]+a[1]*b[0]];
+const div=(a,b)=>{const d=b[0]*b[0]+b[1]*b[1]+1e-300;return[(a[0]*b[0]+a[1]*b[1])/d,(a[1]*b[0]-a[0]*b[1])/d];};
+const sc=(a,s)=>[a[0]*s,a[1]*s], conj=a=>[a[0],-a[1]], abs=a=>Math.hypot(a[0],a[1]);
+const TWO_PI=2*Math.PI;
+
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+const S=60; // px per metre; world 14 x 9.33 m
+const W=cv.width/S, H=cv.height/S;
+const toPx=p=>[p[0]*S, cv.height-p[1]*S], toW=(x,y)=>[x/S,(cv.height-y)/S];
+
+let st;
+function reset(){
+  st={A:[1.2,H/2],B:[W-1.2,H/2],obs:[
+    {c:[5,H/2+0.3],r:1.0,s:1},{c:[8.3,H/2-0.9],r:0.8,s:-1},{c:[10.3,H/2+1.2],r:0.6,s:1}]};
+}
+reset();
+
+// ---- field (port of conformal_nav.analytic.Field) ----
+function makeField(A,B,obs,gmag){
+  const n=obs.length, D=new Array(n).fill(0).map(()=>[0,0]), G=new Array(n).fill(0);
+  function base(z,skip){
+    let dw=sc(sub(div([1,0],sub(z,A)),div([1,0],sub(z,B))),1/TWO_PI);
+    for(let j=0;j<n;j++){ if(j===skip)continue;
+      const d=sub(z,obs[j].c);
+      dw=sub(dw,div(D[j],mul(d,d)));
+      dw=add(dw,div([0,-G[j]/TWO_PI],d));
+    }
+    return dw;
+  }
+  for(let it=0;it<3;it++) for(let k=0;k<n;k++){
+    const Wb=base(obs[k].c,k), o=obs[k];
+    D[k]=sc(conj(Wb),o.r*o.r);
+    G[k]=o.s*gmag*4*Math.PI*o.r*abs(Wb);
+  }
+  return z=>conj(base(z,-1)); // velocity
+}
+function trace(vel,A,B,theta,h=0.03,maxLen=60){
+  let z=add(A,[2*h*Math.cos(theta),2*h*Math.sin(theta)]); const pts=[A,z];
+  const f=p=>{const v=vel(p),m=abs(v)+1e-12;return[v[0]/m,v[1]/m];};
+  for(let i=0;i<maxLen/h;i++){
+    if(abs(sub(z,B))<0.08){pts.push(B);return{pts,ok:true};}
+    if(z[0]<-1||z[0]>W+1||z[1]<-1||z[1]>H+1)break;
+    const k1=f(z),k2=f(add(z,sc(k1,h/2))),k3=f(add(z,sc(k2,h/2))),k4=f(add(z,sc(k3,h)));
+    z=add(z,sc(add(add(k1,sc(add(k2,k3),2)),k4),h/6)); pts.push(z);
+  }
+  return{pts,ok:false};
+}
+const len=p=>{let L=0;for(let i=1;i<p.length;i++)L+=abs(sub(p[i],p[i-1]));return L;};
+function clearance(p,obs){let m=Infinity;for(const q of p)for(const o of obs)m=Math.min(m,abs(sub(q,o.c))-o.r);return m;}
+
+function best(A,B,obs,gmag,family){
+  const vel=makeField(A,B,obs,gmag), th0=Math.atan2(B[1]-A[1],B[0]-A[0]);
+  const fam=[]; let bst=null;
+  const N=family?41:13;
+  for(let i=0;i<N;i++){
+    const th=th0+(i/(N-1)-0.5)*2.6, r=trace(vel,A,B,th);
+    r.clr=clearance(r.pts,obs); r.L=len(r.pts); fam.push(r);
+    if(r.ok&&r.clr>0&&(!bst||r.L<bst.L))bst=r;
+  }
+  return{fam,bst};
+}
+
+function solve(){
+  const g=+document.getElementById('g').value;
+  if(document.getElementById('auto').checked&&st.obs.length<=7){
+    let top=null; const n=st.obs.length;
+    for(let m=0;m<(1<<n);m++){
+      const obs=st.obs.map((o,k)=>({...o,s:(m>>k)&1?1:-1}));
+      const r=best(st.A,st.B,obs,g,false);
+      if(r.bst&&(!top||r.bst.L<top.r.bst.L))top={r,m};
+    }
+    if(top) st.obs.forEach((o,k)=>o.s=(top.m>>k)&1?1:-1);
+  }
+  return best(st.A,st.B,st.obs,g,document.getElementById('fam').checked);
+}
+
+function line(pts,color,w,alpha=1){
+  ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=w;ctx.beginPath();
+  pts.forEach((p,i)=>{const q=toPx(p);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});
+  ctx.stroke();ctx.globalAlpha=1;
+}
+function draw(){
+  const {fam,bst}=solve();
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.setLineDash([6,6]); line([st.A,st.B],'#999',1); ctx.setLineDash([]);
+  if(document.getElementById('fam').checked)
+    for(const r of fam) line(r.pts,r.ok&&r.clr>0?'#7aa6d6':'#d99',1,0.55);
+  for(const o of st.obs){
+    const q=toPx(o.c); ctx.fillStyle='#555';ctx.beginPath();ctx.arc(q[0],q[1],o.r*S,0,TWO_PI);ctx.fill();
+    ctx.fillStyle='#fff';ctx.font='bold 16px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(o.s>0?'+':o.s<0?'−':'0',q[0],q[1]);
+  }
+  if(bst) line(bst.pts,'#1f77b4',3);
+  for(const [p,c,t] of [[st.A,'#2ca02c','A'],[st.B,'#d62728','B']]){
+    const q=toPx(p);ctx.fillStyle=c;ctx.beginPath();ctx.arc(q[0],q[1],8,0,TWO_PI);ctx.fill();
+    ctx.fillStyle='#000';ctx.font='bold 14px system-ui';ctx.fillText(t,q[0]+14,q[1]-12);
+  }
+  const straight=abs(sub(st.B,st.A));
+  document.getElementById('info').textContent=bst
+    ?`path length   ${bst.L.toFixed(2)} m  (${(bst.L/straight).toFixed(3)} x straight line)\nmin clearance ${bst.clr.toFixed(2)} m\nsigns         ${st.obs.map(o=>o.s>0?'+':o.s<0?'-':'0').join(' ')}`
+    :'no streamline reaches B without touching a circle:\nflip a sign or change |Gamma|';
+}
+
+// ---- interaction ----
+let drag=null, moved=false;
+const pos=e=>{const r=cv.getBoundingClientRect();return toW((e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height);};
+function hit(p){
+  for(const k of ['A','B']) if(abs(sub(p,st[k]))<0.25) return{k};
+  for(let i=st.obs.length-1;i>=0;i--) if(abs(sub(p,st.obs[i].c))<st.obs[i].r) return{i};
+  return null;
+}
+cv.addEventListener('pointerdown',e=>{const p=pos(e);drag=hit(p);moved=false;
+  if(drag){drag.off=sub(drag.k?st[drag.k]:st.obs[drag.i].c,p);cv.setPointerCapture(e.pointerId);}});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const p=add(pos(e),drag.off);moved=true;
+  if(drag.k)st[drag.k]=p;else st.obs[drag.i].c=p;draw();});
+cv.addEventListener('pointerup',e=>{
+  if(drag&&!moved&&drag.i!==undefined){const o=st.obs[drag.i];
+    if(e.altKey)st.obs.splice(drag.i,1);else if(e.shiftKey)o.s=0;else o.s=o.s>0?-1:1;
+    document.getElementById('auto').checked=false;draw();}
+  drag=null;});
+cv.addEventListener('dblclick',e=>{const p=pos(e);if(!hit(p)){st.obs.push({c:p,r:0.6,s:1});draw();}});
+cv.addEventListener('wheel',e=>{const h=hit(pos(e));if(h&&h.i!==undefined){e.preventDefault();
+  const o=st.obs[h.i];o.r=Math.min(2.5,Math.max(0.2,o.r*(e.deltaY<0?1.08:1/1.08)));draw();}},{passive:false});
+for(const id of ['fam','auto'])document.getElementById(id).onchange=draw;
+document.getElementById('g').oninput=e=>{document.getElementById('gv').textContent=(+e.target.value).toFixed(2);draw();};
+document.getElementById('reset').onclick=()=>{reset();draw();};
+document.getElementById('rand').onclick=()=>{
+  const obs=[];for(let t=0;t<200&&obs.length<5;t++){
+    const o={c:[2.5+Math.random()*(W-5),1+Math.random()*(H-2)],r:0.4+Math.random()*0.8,s:Math.random()<0.5?1:-1};
+    if(abs(sub(o.c,st.A))<o.r+0.6||abs(sub(o.c,st.B))<o.r+0.6)continue;
+    if(obs.every(q=>abs(sub(q.c,o.c))>q.r+o.r+0.3))obs.push(o);}
+  st.obs=obs;draw();};
+draw();
+</script>
+</body>
+</html>
