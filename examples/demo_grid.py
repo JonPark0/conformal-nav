@@ -42,7 +42,7 @@ def main():
     ok = [c for c in cands if c.ok]
     best = ok[0]
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(16, 6), gridspec_kw=dict(width_ratios=[1.6, 1]))
+    fig, a1 = plt.subplots(figsize=(10, 6.6))
     ext = (m.origin.real, m.origin.real + m.W * RES, m.origin.imag, m.origin.imag + m.H * RES)
     a1.imshow(m.occ, origin="lower", extent=ext, cmap="Greys", alpha=0.85)
     V = fld.velocity_grid(best.gammas)
@@ -60,12 +60,7 @@ def main():
     a1.set_title(f"grid planner: {len(seen)} homotopy classes feasible, "
                  f"best len {best.length:.2f} m, plan {dt:.2f}s")
     a1.legend(loc="upper left", fontsize=8); a1.set_aspect("equal")
-
-    phi, psi = fld.w_plane(best.path[2:-2], best.gammas)
-    a2.plot(phi, psi, "b", lw=3)
-    a2.set_ylim(-np.ptp(phi) / 4, np.ptp(phi) / 4)
-    a2.set_title("w-plane: same path, straight (Psi = const)")
-    a2.set_xlabel("Phi"); a2.set_ylabel("Psi (flux across path)")
+    phi, psi = fld.w_plane(best.path[2:-2], best.gammas)      # Psi stays constant along the path
     fig.tight_layout()
     fn = os.path.join(OUT, "grid_office.png"); fig.savefig(fn, dpi=110)
     print(f"holes={len(m.holes)} relevant={len(rel)} feasible={len(ok)}/{len(cands)} "

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conformal-nav"
+version = "0.1.0"
+description = "Complex-potential space-warping path planner: keep the line A-B straight, warp the space"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+authors = [{name = "JonPark0"}]
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "matplotlib", "contourpy"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://jonpark0.github.io/conformal-nav/"
+Source = "https://github.com/JonPark0/conformal-nav"
+
+[tool.setuptools]
+packages = ["conformal_nav"]

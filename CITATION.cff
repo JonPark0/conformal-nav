@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "conformal-nav: complex-potential space-warping path planner"
+authors:
+  - alias: JonPark0
+license: Apache-2.0
+repository-code: "https://github.com/JonPark0/conformal-nav"
+url: "https://jonpark0.github.io/conformal-nav/"
+type: software
+keywords:
+  - path planning
+  - potential flow
+  - harmonic functions
+  - homotopy
+  - ROS 2
+  - Nav2
