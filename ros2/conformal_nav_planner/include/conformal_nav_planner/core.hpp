@@ -8,6 +8,8 @@
 
 #include <complex>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <random>
@@ -173,6 +175,30 @@ private:
   std::vector<std::vector<double>> gk_;
 };
 
+// ------------------------------------------------------------------ speed
+// Speed profile of a fixed path (conformal_nav/speed.py): v <= v_max,
+// v <= sqrt(2 a_brake (d - margin)) (clearance d), v <= sqrt(a_lat / kappa),
+// forward (a_acc) / backward (a_brake) passes, v = 0 at both ends.
+struct SpeedLimits
+{
+  double v_max = 1.0, a_acc = 0.5, a_brake = 0.8, a_lat = 0.6, margin = 0.05, v_min = 0.05;
+};
+
+struct SpeedProfile
+{
+  std::vector<double> s, v, t, v_clear, v_curv, d, kappa;
+  std::vector<cd> points;
+  double time() const {return t.empty() ? 0.0 : t.back();}
+  // 0 free, 1 clearance-limited, 2 bend-limited
+  std::vector<int> binding(const SpeedLimits & lim) const;
+};
+
+std::vector<double> curvature(const std::vector<cd> & p, double ds, double smooth = 0.1);
+SpeedProfile speed_profile(
+  const std::vector<cd> & path, const std::function<double(cd)> & clearance,
+  const SpeedLimits & lim, double ds = 0.05, double smooth = 0.1);
+double polygon_clearance(const std::vector<Body> & bodies, cd z);
+
 // ------------------------------------------------------------------ planner
 struct Candidate
 {
@@ -183,6 +209,7 @@ struct Candidate
   std::vector<cd> stream; // streamline before tightening (empty if not tightened)
   bool ok = false;
   double length = 0.0, clearance = 0.0, cost = 0.0;
+  double time = std::numeric_limits<double>::infinity();   // travel time (speed mode)
 };
 
 struct PlannerParams
@@ -198,6 +225,9 @@ struct PlannerParams
   double shorten = 0.0;       // > 0: tighten the best path with this clearance (m)
   bool hybrid = true;         // homotopy class from a coarse grid A* (needs a grid);
                               // false: enumerate 2^k circulation signs
+  bool speed = false;         // cost = travel time under `limits`, and raise the
+                              // circulation of holes that slow the path down
+  SpeedLimits limits;
 };
 
 // Live replanning hooks (see conformal_nav/live.py)
@@ -231,6 +261,8 @@ private:
   void check(
     const LineFrameField & f, const std::vector<cd> & path, const Grid * grid,
     double & clr, bool & free) const;
+  void speed_boost(
+    const LineFrameField & f, std::vector<Candidate> & cands, const Grid * grid) const;
 
   PlannerParams p_;
 };
@@ -244,5 +276,23 @@ std::vector<cd> grid_astar(const Grid & g, cd A, cd B);
 // (see conformal_nav.panel.homotopy_signs). `rel` gets the holes with a sign.
 std::vector<double> homotopy_signs(
   const LineFrameField & f, const std::vector<cd> & path, double near, std::vector<int> & rel);
+
+// ------------------------------------------------------------------ focus
+// Max displacement (m) of the path per unit change of each hole's normalised
+// circulation (conformal_nav/focus.py: steering).
+std::vector<double> steering(
+  const LineFrameField & f, const Candidate & c, double delta = 0.15, int n = 200);
+
+// Importance (0..1) of the obstacle surface cells of `map` (not inflated) for
+// the path of `prof`: proximity (clearance limits the speed) and, optionally,
+// steering of the holes that shape the path (conformal_nav/focus.py).
+struct FocusParams
+{
+  double sigma = 0.3, radius = 1.5, w_steer = 0.7;
+};
+std::vector<float> importance(
+  const Grid & map, const SpeedProfile & prof, const SpeedLimits & lim,
+  const std::vector<Body> * bodies = nullptr, const std::vector<int> * hole_idx = nullptr,
+  const std::vector<double> * steer = nullptr, const FocusParams & fp = FocusParams());
 
 }  // namespace conformal_nav

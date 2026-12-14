@@ -482,6 +482,8 @@ class Candidate:
     raw: np.ndarray = None      # continuation points (exactly on the level set)
     theta: float = 0.0          # exit angle at A (selects the w-plane line)
     stream: np.ndarray = None   # streamline before shortening (when shortened)
+    time: float = np.inf        # travel time (s) under PanelPlanner.speed limits
+    profile: object = None      # conformal_nav.speed.Profile (speed mode)
 
     @property
     def signs(self):
@@ -492,13 +494,19 @@ class PanelPlanner:
     """Planner on polygons (from a grid map, or given directly)."""
 
     def __init__(self, bodies=None, gmap=None, max_len=0.25, w_curv=0.2, min_clear=None,
-                 corridor=None, tune_exit=True, shorten=None, homotopy="hybrid"):
+                 corridor=None, tune_exit=True, shorten=None, homotopy="hybrid", speed=None):
         """shorten: clearance (m) for tightening the best streamline in its
         homotopy class (conformal_nav.shorten); None keeps the streamline.
         homotopy: how the circulation signs (the homotopy class) are chosen:
           "hybrid"    - from a coarse grid A* path (one candidate, polynomial),
                         falling back to enumeration if it does not give a valid path
-          "enumerate" - all 2^k sign combinations of the holes near the A-B line"""
+          "enumerate" - all 2^k sign combinations of the holes near the A-B line
+        speed: conformal_nav.speed.Limits. The cost becomes the travel time of
+        the speed profile (clearance / bend / acceleration limits) instead of
+        length + curvature, and the circulation of holes where the robot is
+        slowed by clearance is raised (pushes the path off them) when that is
+        faster: the warp depends on the robot's speed and accelerations."""
+        self.speed = speed
         self.homotopy = homotopy
         self.tune_exit = tune_exit
         self.shorten = shorten
@@ -641,8 +649,65 @@ class PanelPlanner:
             d = d[np.abs(d) > 1e-12]
             curv = float(np.sum(np.angle(d[1:] / d[:-1]) ** 2)) if len(d) > 2 else 0.0
             cost = L + self.w_curv * curv if ok else np.inf
-            out.append(Candidate(np.array(g), p, ok, L, clr, cost, raw, float(th)))
+            c = Candidate(np.array(g), p, ok, L, clr, cost, raw, float(th))
+            if ok and self.speed is not None:
+                c.profile = self._profile(fld.bodies, p)
+                c.time = c.cost = c.profile.time
+            out.append(c)
         return out
+
+    def _profile(self, bodies, path):
+        from .speed import polygon_clearance, speed_profile
+        pc = getattr(self, "_pclr", None)
+        if pc is None or pc[0] is not bodies:
+            self._pclr = pc = (bodies, polygon_clearance(bodies))
+        return speed_profile(path, pc[1], self.speed)
+
+    def _slow_holes(self, fld, c, skip=()):
+        """Holes next to the samples where clearance limits the speed."""
+        pr = c.profile
+        m = pr.binding(self.speed) == 1
+        if not m.any():
+            return []
+        pts, d = pr.points[m], pr.d[m]
+        out = []
+        for n, k in enumerate(fld.hole_idx):
+            if n in skip:
+                continue
+            v = fld.bodies[k].vertices
+            if np.any(_seg_dist(pts, v, np.roll(v, -1)) < d + 0.5 * self.max_len):
+                out.append(n)
+        return out
+
+    def _speed_boost(self, fld, cands, rounds=2):
+        """Raise the circulation of holes that slow the best path down."""
+        for _ in range(rounds):
+            best = cands[0]
+            if not best.ok or best.profile is None:
+                break
+            holes = self._slow_holes(fld, best)
+            if not holes:
+                break
+            G, T = [], []
+            for n in holes:
+                for f in (1.4, 2.0, 3.0):
+                    g = best.gammas.copy()
+                    if g[n] == 0:                       # no circulation yet: side of the path
+                        zc = fld.frame.to_local(np.mean(fld.bodies[fld.hole_idx[n]].vertices))
+                        zp = fld.frame.to_local(best.path)
+                        above = zp[np.argmin(np.abs(zp - zc))].imag > zc.imag
+                        g[n] = -0.3 if above else 0.3
+                    g[n] *= f
+                    G.append(g); T.append(best.theta)
+            for f in (1.5, 2.2):
+                g = best.gammas.copy()
+                g[holes] = g[holes] * f
+                G.append(g); T.append(best.theta)
+            new = self._evaluate(fld, np.array(G), T)
+            cands = sorted(cands + new, key=lambda c: c.cost)
+            if cands[0] is best:
+                break
+        return cands
 
     def plan(self, A, B, refine=True, top=2, rng=0, bodies=None, system=None, init=None,
              rel=None, refine_iters=2):
@@ -730,6 +795,8 @@ class PanelPlanner:
                 new = self._evaluate(fld, np.array(batch), ths)
                 cands = sorted(cands + new, key=lambda c: c.cost)
                 seeds = self._seeds(cands, top)
+        if self.speed is not None and refine and cands and cands[0].ok:
+            cands = self._speed_boost(fld, cands)
         if self.shorten is not None and cands and cands[0].ok:
             self._tighten(cands[0], bodies)
         return cands, fld, rel
@@ -744,5 +811,10 @@ class PanelPlanner:
             sdf = self._sdf
         p = shorten(c.path, sdf, self.shorten)
         if p is not c.path:
+            if self.speed is not None:            # keep the tight path only if faster
+                pr = self._profile(bodies, p)
+                if pr.time >= c.time:
+                    return
+                c.profile, c.time, c.cost = pr, pr.time, pr.time
             c.stream, c.path = c.path, p
             c.length = path_length(p)

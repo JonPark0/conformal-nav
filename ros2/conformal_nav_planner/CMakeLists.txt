@@ -13,6 +13,7 @@ find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav2_core REQUIRED)
+find_package(nav2_msgs REQUIRED)
 find_package(nav2_costmap_2d REQUIRED)
 find_package(nav2_util REQUIRED)
 find_package(nav_msgs REQUIRED)
@@ -21,7 +22,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 
 # ROS-free core (polygons, panel field, streamline tracer, planner)
-add_library(conformal_nav_core STATIC src/core.cpp src/shorten.cpp)
+add_library(conformal_nav_core STATIC src/core.cpp src/shorten.cpp src/speed.cpp)
 set_target_properties(conformal_nav_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(conformal_nav_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -36,7 +37,7 @@ endif()
 add_library(${PROJECT_NAME} SHARED src/conformal_nav_planner.cpp)
 target_link_libraries(${PROJECT_NAME} PUBLIC conformal_nav_core)
 ament_target_dependencies(${PROJECT_NAME} PUBLIC
-  geometry_msgs nav2_core nav2_costmap_2d nav2_util nav_msgs pluginlib rclcpp rclcpp_lifecycle)
+  geometry_msgs nav2_core nav2_costmap_2d nav2_msgs nav2_util nav_msgs pluginlib rclcpp rclcpp_lifecycle)
 
 pluginlib_export_plugin_description_file(nav2_core conformal_nav_planner.xml)
 
@@ -68,6 +69,6 @@ endif()
 ament_export_include_directories(include/${PROJECT_NAME})
 ament_export_libraries(${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME})
-ament_export_dependencies(Eigen3 geometry_msgs nav2_core nav2_costmap_2d nav2_util nav_msgs
+ament_export_dependencies(Eigen3 geometry_msgs nav2_core nav2_costmap_2d nav2_msgs nav2_util nav_msgs
   pluginlib rclcpp rclcpp_lifecycle)
 ament_package()

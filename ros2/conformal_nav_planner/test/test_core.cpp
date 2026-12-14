@@ -293,3 +293,91 @@ TEST(Hybrid, ManyPillarsNoEnumeration)
   std::printf("hybrid, 16 pillars: %.3f s, %zu candidates\n", dt, c.size());
   EXPECT_LT(c.size(), 200u);           // no 2^k enumeration
 }
+
+TEST(Speed, FreeStraightIsTrapezoid)
+{
+  std::vector<cd> p{cd(0, 0), cd(10, 0)};
+  conformal_nav::SpeedLimits lim;   // v_max 1, a_acc 0.5, a_brake 0.8
+  auto pr = conformal_nav::speed_profile(p, [](cd) {return 100.0;}, lim);
+  // accelerate 1 m (2 s), cruise 8.375 m, brake 0.625 m (1.25 s)
+  EXPECT_NEAR(pr.time(), 2.0 + 8.375 + 1.25, 0.05);
+  EXPECT_DOUBLE_EQ(pr.v.front(), 0.0);
+  EXPECT_DOUBLE_EQ(pr.v.back(), 0.0);
+  double vmax = 0;
+  for (double v : pr.v) {vmax = std::max(vmax, v);}
+  EXPECT_NEAR(vmax, 1.0, 1e-9);
+}
+
+TEST(Speed, ClearanceAndBendSlowDown)
+{
+  conformal_nav::SpeedLimits lim;
+  std::vector<cd> p{cd(0, 0), cd(10, 0)};
+  // narrow between x = 4 and 6: clearance 0.1 m
+  auto clr = [](cd z) {return (z.real() > 4 && z.real() < 6) ? 0.1 : 2.0;};
+  auto pr = conformal_nav::speed_profile(p, clr, lim);
+  const size_t mid = pr.v.size() / 2;
+  EXPECT_NEAR(pr.v[mid], std::sqrt(2 * lim.a_brake * (0.1 - lim.margin)), 1e-6);
+  EXPECT_EQ(pr.binding(lim)[mid], 1);
+  // a circle of radius 0.5: v = sqrt(a_lat r)
+  std::vector<cd> arc;
+  for (int k = 0; k <= 400; ++k) {arc.push_back(0.5 * std::polar(1.0, 2 * M_PI * k / 400.0));}
+  auto pa = conformal_nav::speed_profile(arc, [](cd) {return 100.0;}, lim);
+  EXPECT_NEAR(pa.v[pa.v.size() / 2], std::sqrt(lim.a_lat * 0.5), 0.02);
+  EXPECT_EQ(pa.binding(lim)[pa.v.size() / 2], 2);
+}
+
+TEST(Speed, TimeCostIsNotSlower)
+{
+  // 8 x 4 m room, disk + a rectangle that narrows one side
+  Grid g = room(true, true);
+  conformal_nav::PlannerParams pp;
+  pp.shorten = 0.0;
+  PanelPlanner by_len(pp);
+  pp.speed = true;
+  PanelPlanner by_time(pp);
+  auto a = by_len.plan(g, A, B);
+  auto b = by_time.plan(g, A, B);
+  ASSERT_TRUE(a.front().ok);
+  ASSERT_TRUE(b.front().ok);
+  conformal_nav::SDF sdf(g);
+  auto clr = [&sdf](cd z) {return std::max(sdf.eval(z), 0.0);};
+  double ta = conformal_nav::speed_profile(a.front().path, clr, pp.limits).time();
+  double tb = conformal_nav::speed_profile(b.front().path, clr, pp.limits).time();
+  std::printf("travel time: length cost %.2f s, time cost %.2f s\n", ta, tb);
+  EXPECT_LE(tb, ta * 1.02);
+}
+
+TEST(Focus, ImportanceNearTheSlowPart)
+{
+  Grid g = room(true);
+  conformal_nav::PlannerParams pp;
+  pp.speed = true;
+  pp.shorten = 0.0;
+  PanelPlanner pl(pp);
+  auto bodies = conformal_nav::bodies_from_grid(g, A, pp.max_len);
+  auto c = pl.plan(bodies, A, B, &g);
+  ASSERT_TRUE(c.front().ok);
+  conformal_nav::SDF sdf(g);
+  auto pr = conformal_nav::speed_profile(
+    c.front().path, [&sdf](cd z) {return std::max(sdf.eval(z), 0.0);}, pp.limits);
+  LineFrameField f(bodies, A, B);
+  auto st = conformal_nav::steering(f, c.front());
+  ASSERT_EQ(st.size(), 1u);
+  EXPECT_GT(st[0], 0.0);
+  auto imp = conformal_nav::importance(g, pr, pp.limits, &bodies, &f.hole_idx(), &st);
+  auto at = [&](double x, double y) {
+      int i, j;
+      g.to_cell(cd(x, y), i, j);
+      float m = 0;                    // max over a small neighbourhood (surface cells)
+      for (int di = -3; di <= 3; ++di) {
+        for (int dj = -3; dj <= 3; ++dj) {
+          if (g.in_bounds(i + di, j + dj)) {m = std::max(m, imp[(i + di) * g.W + j + dj]);}
+        }
+      }
+      return m;
+    };
+  float disk = std::max(at(4.0, 2.6), at(4.0, 1.4));
+  EXPECT_GT(disk, 0.3f);                   // the obstacle the path goes round
+  EXPECT_LT(at(0.05, 0.05), 0.05f);        // a far corner
+  for (float v : imp) {EXPECT_LE(v, 1.0f);}
+}
