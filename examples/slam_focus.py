@@ -19,6 +19,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.collections import LineCollection
 from scipy import ndimage
 
 from conformal_nav.focus import (importance, keyframe_spacing, path_importance,
@@ -178,10 +179,26 @@ def render(name, make, A, B, seeds=6):
     i = np.clip((X.imag / RES).astype(int), 0, occ.shape[0] - 1)
     j = np.clip((X.real / RES).astype(int), 0, occ.shape[1] - 1)
     a3.pcolormesh(T, n, np.where(occ[i, j], 0.2, 1.0), cmap="gray", vmin=0, vmax=1, shading="nearest")
-    a3.axhline(0, color="r", lw=1.5)
+    # the path line, coloured by how much it is stretched in time (v_max / v),
+    # with distance ticks every 0.5 m (labels every 2 m): sparse ticks = slow
+    # (stretched), dense ticks = fast (compressed)
+    stretch = np.clip(LIM.v_max / np.maximum(pr.v, 1e-6), 1, 4)
+    seg = np.stack([np.c_[pr.t[:-1], np.zeros(len(pr.t) - 1)], np.c_[pr.t[1:], np.zeros(len(pr.t) - 1)]], 1)
+    lc = LineCollection(seg, cmap="plasma_r", norm=plt.Normalize(1, 4), linewidths=3)
+    lc.set_array(0.5 * (stretch[1:] + stretch[:-1]))
+    a3.add_collection(lc)
+    for d in np.arange(0, pr.s[-1] + 1e-9, 0.5):
+        major = abs(d / 2 - round(d / 2)) < 1e-9
+        td = np.interp(d, pr.s, pr.t)
+        h = 0.28 if major else 0.14
+        a3.plot([td, td], [-h, h], color="k", lw=1.2 if major else 0.7)
+        if major and d > 0:
+            a3.text(td, h + 0.04, f"{d:g} m", ha="center", va="bottom", fontsize=7)
+    cb = fig.colorbar(lc, ax=a3, fraction=0.02, pad=0.01)
+    cb.set_label("stretch v_max/v", fontsize=8)
     a3.set_xlim(0, pr.t[-1]); a3.set_ylabel("n [m]")
-    a3.set_title("surroundings unrolled along the path, horizontal axis = time [s] "
-                 "(stretched where the robot is slow)")
+    a3.set_title("surroundings unrolled along the path, horizontal axis = time [s]; "
+                 "ticks every 0.5 m of path: sparse = slow (stretched), dense = fast")
 
     a4 = fig.add_subplot(gs[2, :])
     a4.plot(pr.s, pr.v, "k", lw=1.5, label="v(s)")

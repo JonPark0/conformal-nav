@@ -72,7 +72,9 @@ Uses: denser scans / keyframes where `path_importance` is high (`keyframe_spacin
 closures; the other way round, SLAM covariance can enlarge `margin` per obstacle.
 
 `python3 -m examples.slam_focus` draws, per map: the speed profile, the importance, the strip
-unrolled with **time** on the horizontal axis, v(s) with its limits, and a toy mapping run:
+unrolled with **time** on the horizontal axis (the path line carries a tick every 0.5 m of
+arc length and is coloured by the stretch v_max / v: sparse ticks = slow, stretched; dense
+ticks = fast, compressed), v(s) with its limits, and a toy mapping run:
 the same number of scans (forward 120 deg depth sensor, 3 m, pose noise 6 cm / 0.02 rad,
 log-odds grid) placed uniformly in distance, uniformly in time (constant scan rate) or by
 importance; error of the clearance the planner uses, at the slow samples:
