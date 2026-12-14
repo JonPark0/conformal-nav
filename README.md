@@ -149,24 +149,38 @@ grid ([docs/speed-focus.md](docs/speed-focus.md), `python3 -m examples.slam_focu
 
 ![focus](docs/img/focus_corridor.png)
 
-## Benchmark
+## Scenarios and benchmarks
 
-90 random queries on 9 maps (office, random, corridor with doors, mazes) vs A*, smoothed A*,
-NavFn-like A* and Theta* (details: [docs/benchmark.md](docs/benchmark.md)), medians:
+One property per map, fixed start / goal, every path measured against the **optimal** path
+(Euclidean shortest path on the inflated map), the classic potential field (APF) included
+([docs/scenarios.md](docs/scenarios.md), `python3 -m examples.scenarios`):
 
-| method | success | length / straight | min clear [m] | max kappa [1/m] | time [s] |
+![ladder](docs/img/scenarios_ladder.png)
+
+| scenario | conformal: length / optimal | min clear [m] | max kappa [1/m] | APF |
+|---|---|---|---|---|
+| S0 empty | 1.000 | 0.90 | 0.0 | reaches B |
+| S1 disk on the line | 1.027 | 0.49 | 0.7 | stuck |
+| S2 U-trap | 1.051 | 0.46 | 1.1 | stuck |
+| S3 0.4 m gap vs opening | 1.156 (avoids the gap) | 0.41 | 1.6 | stuck |
+| S4 12 pillars | 1.063 | 0.27 | 2.1 | reaches B |
+| S5 hallway, doors | 1.095 | 0.21 | 2.2 | stuck |
+| S6 maze | 1.163 | 0.25 | 3.8 | stuck |
+
+90 random queries on 9 maps vs A*, smoothed A*, NavFn-like A* and Theta*
+([docs/benchmark.md](docs/benchmark.md)), medians:
+
+| method | success | length / optimal | min clear [m] | max kappa [1/m] | time [s] |
 |---|---|---|---|---|---|
-| astar_smooth | 100% | 1.069 | 0.180 | 5.8 | 0.011 |
-| navfn_smooth | 100% | 1.156 | 0.450 | 5.8 | 0.049 |
-| theta_star | 100% | 1.020 | 0.180 | 6.2 | 0.087 |
-| grid | 100% | 1.057 | 0.316 | 2.6 | 0.789 |
-| panel_enum (2^k signs) | 100% | 1.059 | 0.335 | 1.9 | 0.233 |
-| panel (hybrid) | 100% | 1.053 | 0.343 | 1.9 | 0.238 |
-| panel_short (c = 0.2 m) | 100% | 1.035 | 0.269 | 4.6 | 0.297 |
+| astar_smooth | 100% | 1.046 | 0.180 | 5.8 | 0.011 |
+| navfn_smooth | 100% | 1.114 | 0.450 | 5.8 | 0.055 |
+| theta_star | 100% | 1.003 | 0.180 | 6.2 | 0.090 |
+| grid | 100% | 1.034 | 0.316 | 2.6 | 0.796 |
+| panel (hybrid) | 100% | 1.035 | 0.343 | 1.9 | 0.236 |
+| panel_short (c = 0.2 m) | 100% | 1.013 | 0.269 | 4.6 | 0.294 |
 
-```
-python3 -m examples.benchmark --maps 5 --queries 10 --mazes 2
-```
+MovingAI room maps (Sturtevant 2012, 0.5 m cells, 30 scenarios, `python3 -m examples.movingai`):
+panel 100% success, 1.056 x optimal, clearance 0.25 m vs Theta* 1.010 and 0.16 m.
 
 ## Known limits / roadmap
 

@@ -10,8 +10,9 @@ Methods
   panel_enum     : panel with the old 2^k circulation-sign enumeration (no coarse A*)
   panel_short    : panel + tightening in its homotopy class (clearance 0.2 m)
 
-Metrics: success, length, min/mean clearance to raw (un-inflated) obstacles,
-max / RMS curvature, total turning, per-query time.
+Metrics: success, length / optimal (Euclidean shortest path on the inflated map,
+conformal_nav.reference.VisibilityGraph), min/mean clearance to raw (un-inflated)
+obstacles, max / RMS curvature, total turning, per-query time.
 """
 import argparse
 import csv
@@ -27,6 +28,7 @@ from scipy import ndimage
 from conformal_nav.baselines import astar, metrics, smooth, theta_star
 from conformal_nav.grid import GridMap, GridSolver, Planner
 from conformal_nav.panel import PanelPlanner
+from conformal_nav.reference import VisibilityGraph
 from examples.demo_grid import office
 
 RES = 0.05
@@ -169,13 +171,19 @@ def main():
         planner.solver = GridSolver(gm, seed=queries[0][0])     # map precompute
         t_pre = time.perf_counter() - t
         print(f"[{mname}] holes={len(gm.holes)} grid precompute={t_pre:.2f}s", flush=True)
+        vgs = {}
         for qi, (A, B) in enumerate(queries):
+            key = PanelPlanner(gmap=gm)._label(A)
+            if key not in vgs:
+                vgs[key] = VisibilityGraph(gm, A)
+            opt = vgs[key].query(A, B)
+            L_opt = float(np.sum(np.abs(np.diff(opt)))) if opt is not None else abs(B - A)
             paths = {}
             for meth in METHODS:
                 p, dt = run_method(meth, gm, planner, panel, A, B)
                 paths[meth] = p
                 row = dict(map=mname, q=qi, method=meth, ok=p is not None, time=dt,
-                           straight=abs(B - A))
+                           straight=abs(B - A), optimal=L_opt)
                 if p is not None:
                     row.update(metrics(p, raw_dist, gm))
                 rows.append(row)
@@ -184,7 +192,7 @@ def main():
                 examples[grp] = (gm, A, B, paths)
 
     with open(os.path.join(OUT, "results.csv"), "w", newline="") as f:
-        keys = ["map", "q", "method", "ok", "time", "straight", "length", "min_clear",
+        keys = ["map", "q", "method", "ok", "time", "straight", "optimal", "length", "min_clear",
                 "mean_clear", "max_kappa", "rms_kappa", "turning"]
         w = csv.DictWriter(f, keys); w.writeheader(); w.writerows(rows)
 
@@ -195,14 +203,14 @@ def main():
     common = [v for v in by_q.values() if all(v[m]["ok"] for m in METHODS)]
     lines = [f"Queries: {len(by_q)} total, {len(common)} solved by all methods "
              f"(robot radius {ROBOT_R} m, res {RES} m)", "",
-             "| method | success | length / straight | min clear [m] | mean clear [m] | "
+             "| method | success | length / optimal | min clear [m] | mean clear [m] | "
              "max kappa [1/m] | RMS kappa [1/m] | turning [rad] | time [s] |",
              "|---|---|---|---|---|---|---|---|---|"]
     for m in METHODS:
         succ = np.mean([v[m]["ok"] for v in by_q.values()])
         def med(k):
             return np.median([v[m][k] for v in common])
-        ratio = np.median([v[m]["length"] / v[m]["straight"] for v in common])
+        ratio = np.median([v[m]["length"] / v[m]["optimal"] for v in common])
         lines.append(f"| {m} | {succ * 100:.0f}% | {ratio:.3f} | {med('min_clear'):.3f} | "
                      f"{med('mean_clear'):.3f} | {med('max_kappa'):.1f} | {med('rms_kappa'):.2f} | "
                      f"{med('turning'):.2f} | {med('time'):.3f} |")
@@ -219,7 +227,7 @@ def main():
                      f"{r('rms_kappa'):.2f} | {shorter * 100:.0f}% |")
     # per map type: success rate and medians over that type's common queries
     lines += ["", "Per map type (success over all queries; medians over queries solved by all):", "",
-              "| map type | method | success | length / straight | min clear [m] | max kappa [1/m] | time [s] |",
+              "| map type | method | success | length / optimal | min clear [m] | max kappa [1/m] | time [s] |",
               "|---|---|---|---|---|---|---|"]
     for grp in ["office", "rand", "corridor", "maze"]:
         qs = [v for (mn, _), v in by_q.items() if mn.rstrip("0123456789") == grp]
@@ -227,7 +235,7 @@ def main():
         for m in METHODS:
             succ = np.mean([v[m]["ok"] for v in qs])
             if cm:
-                ratio = np.median([v[m]["length"] / v[m]["straight"] for v in cm])
+                ratio = np.median([v[m]["length"] / v[m]["optimal"] for v in cm])
                 mc = np.median([v[m]["min_clear"] for v in cm])
                 mk = np.median([v[m]["max_kappa"] for v in cm])
             else:
@@ -253,12 +261,12 @@ def main():
         plt.close(fig)
 
     fig, axs = plt.subplots(1, 4, figsize=(20, 4.2))
-    for ax, (k, lab) in zip(axs, [("ratio", "length / straight"), ("min_clear", "min clearance [m]"),
+    for ax, (k, lab) in zip(axs, [("ratio", "length / optimal"), ("min_clear", "min clearance [m]"),
                                    ("rms_kappa", "RMS curvature [1/m]"), ("time", "time [s]")]):
         data = []
         for m in METHODS:
             if k == "ratio":
-                data.append([v[m]["length"] / v[m]["straight"] for v in common])
+                data.append([v[m]["length"] / v[m]["optimal"] for v in common])
             else:
                 data.append([v[m][k] for v in common])
         ax.boxplot(data, tick_labels=METHODS, showfliers=False)
