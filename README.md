@@ -82,6 +82,7 @@ Planning time is 0.2-1 s per query in Python and 0.03-0.2 s in C++.
 |---|---|---|
 | panel planner (any shape, grid or polygons) | `conformal_nav.panel` | [line-frame.md](docs/line-frame.md) |
 | homotopy class in O(k) candidates | `PanelPlanner(homotopy="hybrid")` | [homotopy.md](docs/homotopy.md) |
+| loop-homotopy map: holes, cuts, crossing words, cut field | `conformal_nav.homotopy_map` | [homotopy-map.md](docs/homotopy-map.md) |
 | tightening to a clearance | `PanelPlanner(shorten=c)` | [shorten.md](docs/shorten.md) |
 | speed profile, time cost, map importance | `conformal_nav.speed`, `conformal_nav.focus` | [speed-focus.md](docs/speed-focus.md) |
 | live replanning with moving obstacles | `conformal_nav.live` | [live.md](docs/live.md) |

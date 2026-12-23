@@ -41,6 +41,7 @@ nav:
       - How it works: theory.md
       - Line frame and panels: line-frame.md
       - Homotopy class: homotopy.md
+      - Loop-homotopy map: homotopy-map.md
       - Related work: related-work.md
   - Usage:
       - Tightening: shorten.md
