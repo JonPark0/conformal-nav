@@ -41,14 +41,31 @@ arguments in turns, a step of 1 at every cut). `field(z)` evaluates it,
 number of turns about `c_k`, an integer for closed loops. This is the same function
 whose multi-valuedness the circulation `Gamma_k` of the planner uses.
 
-## What it shows about the planner
+## In the planner: `PanelPlanner(homotopy="map")`
 
-On the office map the panel planner with `homotopy="enumerate"` returns 11 valid sign
-patterns of `Gamma`. The map puts all 11 in **one** homotopy class (`+2`, below the
-U-trap), while the class search finds 6 classes between A and B (11.7 m to 14.3 m). A circulation sign only
-pushes the streamline to one side of a hole when the hole lies near the streamline;
-for distant holes it changes the shape, not the class. Use `classes` to drop
-duplicates, and `representatives` to seed classes the sign enumeration misses.
+1. `representatives(A, B, k=classes)` gives the k shortest classes.
+2. For each class path, `homotopy_signs` turns it into a sign pattern of `Gamma`
+   (same as the hybrid mode does with one coarse A* path), traced at three magnitudes
+   and two exit angles.
+3. Every valid streamline gets its crossing word (`Candidate.word`). The refinement
+   seeds are the best candidates of *different words*, not of different sign patterns.
+4. `planner.last_classes`: best valid streamline of each class, cheapest first.
+
+The figure above is this mode on the office map: one streamline per class. The sign
+enumeration (`homotopy="enumerate"`) on the same query returns 11 valid sign patterns,
+and the map puts all 11 in one class (`+2`): a sign forces a side only for holes near
+the streamline; for distant holes it changes the shape, not the class.
+
+| office, A -> B | time | best length | valid candidates | distinct classes |
+|---|---|---|---|---|
+| `hybrid` | 0.33 s | 11.97 m | 45 | 3 |
+| `enumerate` | 1.24 s | 11.81 m | 47 | 2 |
+| `map` (6 classes) | 0.58 s | 11.96 m | 67 | 6 |
+
+Scenario ladder, length / optimal (hybrid -> map): S1 1.027 -> 1.026, S2 1.051 -> 1.046,
+S3 1.156 -> 1.160, S4 1.063 -> **1.029**, S5 1.095 -> 1.090, S6 1.163 -> 1.163; all
+solved in both modes. S4 (12 pillars) is slower with `map` (3.1 s vs 1.5 s): the
+lifted graph tracks 6 holes, 3^6 layers.
 
 ## Limits
 

@@ -32,12 +32,19 @@ def main(out="out"):
     for w, p, L in reps:
         print(f"  word {fmt(w):10s} homology {hm.homology(p)}  length {L:5.2f}")
 
-    cands, fld, rel = PanelPlanner(gmap=gm, homotopy="enumerate").plan(A, B, refine=False)
+    cands, _, _ = PanelPlanner(gmap=gm, homotopy="enumerate").plan(A, B, refine=False)
     ok = [c for c in cands if c.ok]
     groups = hm.classes([c.path for c in ok])
-    print(f"panel planner: {len(ok)} valid sign patterns -> {len(groups)} homotopy "
-          f"class(es) {[fmt(w) for w in groups]}")
-    best = ok[0]
+    print(f"sign enumeration: {len(ok)} valid sign patterns -> {len(groups)} class(es) "
+          f"{[fmt(w) for w in groups]}")
+
+    P = PanelPlanner(gmap=gm, homotopy="map", classes=6)
+    P.homotopy_map(A)
+    P.plan(A, B)
+    streams = P.last_classes
+    print(f'homotopy="map": {len(streams)} classes')
+    for c in streams:
+        print(f"  word {fmt(c.word):10s} length {c.length:5.2f}  clearance {c.clearance:.2f}")
 
     fig, axs = plt.subplots(1, 2, figsize=(14, 5.2))
     ax = axs[0]
@@ -47,14 +54,13 @@ def main(out="out"):
         ax.plot(s.real, s.imag, "kx", ms=7)
         ax.annotate(str(h.label), (s.real, s.imag), xytext=(-12, 6),
                     textcoords="offset points", weight="bold")
-    colors = plt.cm.tab10(np.arange(len(reps)) + 1)
-    for (w, p, L), col in zip(reps, colors):
-        ax.plot(p.real, p.imag, color=col, lw=1.3, label=f"[{fmt(w)}]  {L:.1f} m")
-    ax.plot(best.path.real, best.path.imag, color=style.PATH, lw=2.6,
-            label=f"panel [{fmt(hm.word(best.path))}]  {best.length:.1f} m")
+    colors = [style.PATH] + list(plt.cm.tab10(np.arange(len(streams)) + 1))
+    for c, col in zip(streams, colors):
+        ax.plot(c.path.real, c.path.imag, color=col, lw=2.6 if c is streams[0] else 1.4,
+                label=f"[{fmt(c.word)}]  {c.length:.1f} m")
     ax.set_xlim(0, gm.W * gm.res); ax.set_ylim(0, gm.H * gm.res)
     style.endpoints(ax, A, B)
-    ax.set_title("holes (x), cuts (dashed), shortest path per class")
+    ax.set_title("holes (x), cuts (dashed), one streamline per homotopy class")
     ax.legend(loc="upper left", fontsize=8, title="crossing word", title_fontsize=8)
     ax.set_aspect("equal"); ax.set_xticks([]); ax.set_yticks([])
 

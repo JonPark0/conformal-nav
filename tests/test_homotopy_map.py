@@ -80,3 +80,17 @@ def test_representatives_find_side_classes():
     words = [w for w, _, _ in reps]
     assert len(set(words)) == len(words) >= 4    # above/below each of 2 holes
     assert [L for _, _, L in reps] == sorted(L for _, _, L in reps)
+
+
+def test_planner_map_mode_one_candidate_per_class():
+    from conformal_nav.panel import PanelPlanner
+    gm = room()
+    P = PanelPlanner(gmap=gm, homotopy="map", classes=4)
+    cands, _, _ = P.plan(1 + 2j, 9 + 2j)
+    assert cands[0].ok and P.last_mode in ("map", "warm")
+    words = [c.word for c in P.last_classes]
+    assert len(words) == len(set(words)) >= 3
+    hm = P.homotopy_map(1 + 2j)
+    for c in P.last_classes:
+        assert hm.word(c.path) == c.word
+    assert P.last_classes[0].cost == min(c.cost for c in cands if c.ok)

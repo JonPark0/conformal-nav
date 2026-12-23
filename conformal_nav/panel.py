@@ -484,6 +484,7 @@ class Candidate:
     stream: np.ndarray = None   # streamline before shortening (when shortened)
     time: float = np.inf        # travel time (s) under PanelPlanner.speed limits
     profile: object = None      # conformal_nav.speed.Profile (speed mode)
+    word: tuple = None          # homotopy class (cut-crossing word), homotopy="map"
 
     @property
     def signs(self):
@@ -494,13 +495,19 @@ class PanelPlanner:
     """Planner on polygons (from a grid map, or given directly)."""
 
     def __init__(self, bodies=None, gmap=None, max_len=0.25, w_curv=0.2, min_clear=None,
-                 corridor=None, tune_exit=True, shorten=None, homotopy="hybrid", speed=None):
+                 corridor=None, tune_exit=True, shorten=None, homotopy="hybrid", speed=None,
+                 classes=4):
         """shorten: clearance (m) for tightening the best streamline in its
         homotopy class (conformal_nav.shorten); None keeps the streamline.
         homotopy: how the circulation signs (the homotopy class) are chosen:
           "hybrid"    - from a coarse grid A* path (one candidate, polynomial),
                         falling back to enumeration if it does not give a valid path
           "enumerate" - all 2^k sign combinations of the holes near the A-B line
+          "map"       - the `classes` shortest homotopy classes of the grid map
+                        (conformal_nav.homotopy_map), one sign pattern each;
+                        every candidate gets its crossing word, duplicates of a
+                        class are dropped from the seeds, and `last_classes`
+                        holds the best valid candidate of each class
         speed: conformal_nav.speed.Limits. The cost becomes the travel time of
         the speed profile (clearance / bend / acceleration limits) instead of
         length + curvature, and the circulation of holes where the robot is
@@ -508,6 +515,8 @@ class PanelPlanner:
         faster: the warp depends on the robot's speed and accelerations."""
         self.speed = speed
         self.homotopy = homotopy
+        self.classes = classes
+        self._hmaps = {}
         self.tune_exit = tune_exit
         self.shorten = shorten
         self._sdf = None
@@ -539,7 +548,7 @@ class PanelPlanner:
         for c in cands:
             if not c.ok:
                 continue
-            key = tuple(np.sign(c.gammas).astype(int))
+            key = c.word if c.word is not None else tuple(np.sign(c.gammas).astype(int))
             if key not in seen:
                 seen.add(key)
                 out.append(c)
@@ -726,6 +735,28 @@ class PanelPlanner:
             G = np.array([g for g, _ in init], float).reshape(len(init), nh)
             cands = sorted(self._evaluate(fld, G, [t for _, t in init]), key=lambda c: c.cost)
         self.last_mode = "warm" if (cands and cands[0].ok) else None
+        hm = None
+        if self.homotopy == "map" and self.gmap is not None:
+            hm = self.homotopy_map(A)
+            if not (cands and cands[0].ok):
+                reps = hm.representatives(A, B, k=self.classes)
+                self.last_reps = reps
+                G, T, hr = [], [], set()
+                for _, path, _ in reps:
+                    g, hrel = homotopy_signs(fld, path, near=self._near_tol())
+                    hr |= set(hrel)
+                    th0 = self._heading(fld, path, A, B)
+                    ths = (0.0, th0) if abs(th0) > 0.05 else (0.0,)
+                    for f in (0.4, 1.0, 2.2):
+                        for t in ths:
+                            G.append(g * f); T.append(t)
+                if G:
+                    cands = sorted(cands + self._evaluate(fld, np.array(G), T),
+                                   key=lambda c: c.cost)
+                    self._words(hm, cands)
+                    if cands[0].ok:
+                        rel = sorted(hr)
+                        self.last_mode = "map"
         if self.homotopy == "hybrid" and not (cands and cands[0].ok):
             coarse = self._coarse_path(A, B, bodies)
             if coarse is not None:
@@ -794,12 +825,44 @@ class PanelPlanner:
                     break
                 new = self._evaluate(fld, np.array(batch), ths)
                 cands = sorted(cands + new, key=lambda c: c.cost)
+                if hm is not None:
+                    self._words(hm, cands)
                 seeds = self._seeds(cands, top)
+        if hm is not None:
+            self._words(hm, cands)
+            best = {}
+            for c in cands:
+                if c.ok and (c.word not in best or c.cost < best[c.word].cost):
+                    best[c.word] = c
+            self.last_classes = sorted(best.values(), key=lambda c: c.cost)
         if self.speed is not None and refine and cands and cands[0].ok:
             cands = self._speed_boost(fld, cands)
         if self.shorten is not None and cands and cands[0].ok:
             self._tighten(cands[0], bodies)
         return cands, fld, rel
+
+    def homotopy_map(self, A):
+        """conformal_nav.homotopy_map.HomotopyMap of A's free component (cached)."""
+        from .homotopy_map import HomotopyMap
+        key = self._label(A)
+        if key not in self._hmaps:
+            self._hmaps[key] = HomotopyMap(self.gmap, A)
+        return self._hmaps[key]
+
+    @staticmethod
+    def _words(hm, cands):
+        for c in cands:
+            if c.word is None and c.ok:
+                c.word = hm.word(c.path)
+
+    def _heading(self, fld, path, A, B):
+        """Initial heading of `path` in the line frame (exit-angle guess)."""
+        if not self.tune_exit:
+            return 0.0
+        zc = fld.frame.to_local(path)
+        d = np.abs(zc - zc[0]) * abs(B - A)
+        j = min(np.searchsorted(d, 0.5), len(zc) - 1)
+        return float(np.clip(np.angle(zc[j] - zc[0]), -1.2, 1.2))
 
     def _tighten(self, c, bodies):
         from .shorten import SDF, path_length, shorten
