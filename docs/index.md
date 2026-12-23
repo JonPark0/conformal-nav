@@ -22,6 +22,7 @@ it is a straight line.
 
 - [Line frame and panel method](line-frame.md)
 - [Homotopy class without 2^k enumeration](homotopy.md)
+- [Loop-homotopy map: holes, cuts, crossing words](homotopy-map.md)
 - [Tightening to a clearance](shorten.md)
 - [Speed profile, speed-dependent warp, map importance](speed-focus.md)
 - [Live replanning with moving obstacles](live.md)

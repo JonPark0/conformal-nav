@@ -80,3 +80,9 @@ plans in 0.26 s with 74 candidates.
 | traces | (6 + 2k + refinement) x steps x O(P) |
 
 No step is exponential in the number of obstacles.
+
+## Exact classes from the map
+
+`PanelPlanner(homotopy="map")` takes the k shortest homotopy classes from the
+[loop-homotopy map](homotopy-map.md) instead of one coarse A* path, and labels every
+candidate with its class, so duplicates of a class are dropped.
