@@ -1,7 +1,7 @@
 import numpy as np
 
 from conformal_nav.coordination import (Precedence, Trajectory, find_conflicts, holds, make_track,
-                                        start_delays, verify)
+                                        optimise_speed, schedule_objective, start_delays, verify)
 from conformal_nav.grid import GridMap
 from conformal_nav.speed import Limits
 
@@ -131,3 +131,39 @@ def test_orders_are_safe_on_random_crossings():
                 assert verify([a.trajectory(T[0]), b.trajectory(T[1])], 0.4, LIM) == []
                 n += 1
     assert n > 10
+
+
+# ------------------------------------------------------------ speed optimisation
+def safe(tracks, sched):
+    return verify([t.trajectory(x) for t, x in zip(tracks, sched.times)], 0.4, LIM) == []
+
+
+def test_speed_solves_what_start_delays_cannot():
+    tr = [line(0, 10), line(3j, 10 + 3j)]
+    precs = [Precedence(1, 19, 0, 10), Precedence(0, 89, 1, 80)]
+    assert start_delays([t.times for t in tr], precs) is None
+    s = optimise_speed(tr, precs, LIM)
+    assert holds(precs, s.times, 1e-5)
+    assert sum(t[-1] for t in s.times) < 28.5
+    assert safe(tr, s)
+
+
+def test_objective_is_not_worse_than_start_delays():
+    a, b = line(-5, 5), line(-5j, 5j)
+    precs = find_conflicts(a, b, 0.5)[0].i_first
+    d = start_delays([a.times, b.times], precs)
+    base = schedule_objective([a, b], [a.times + d[0], b.times + d[1]])
+    s = optimise_speed([a, b], precs, LIM)
+    assert s.objective <= base + 1e-6 and safe([a, b], s) and holds(precs, s.times, 1e-5)
+    assert abs(s.objective - schedule_objective([a, b], s.times)) < 1e-9
+
+
+def test_impossible_precedence_cycle_returns_none():
+    tr = [line(0, 10), line(3j, 10 + 3j)]
+    assert optimise_speed(tr, [Precedence(0, 99, 1, 0), Precedence(1, 99, 0, 0)], LIM) is None
+
+
+def test_speed_handles_short_and_stationary_robots():
+    tr = [line(0, 0), line(3j, 0.05 + 3j), line(5j, 0.15 + 5j)]
+    s = optimise_speed(tr, [], LIM)
+    assert safe(tr, s) and s.times[0][-1] == 0

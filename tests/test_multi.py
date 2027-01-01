@@ -129,3 +129,32 @@ def test_eight_robots_cross_one_point():
     tasks = [(6 + 4j + 3.3 * z, 6 + 4j - 3.3 * z) for z in a]
     p = MultiRobotPlanner(open_room())
     check(p, p.plan(tasks), tasks)
+
+
+@pytest.mark.parametrize("tasks", [SWAP, CROSS, SWAP + [(6 + 1j, 6 + 7j)]], ids=["swap", "cross", "three"])
+def test_speed_optimisation_is_never_worse(tasks):
+    gm = open_room()
+    plans = []
+    for opt in (False, True):
+        p = MultiRobotPlanner(gm, speed_opt=opt)
+        plans.append(p.plan(tasks))
+        check(p, plans[-1], tasks)
+    assert plans[1].stats["objective"] <= plans[0].stats["objective"] + 1e-6
+
+
+def test_speed_search_solves_what_start_delays_cannot():
+    """Robot 1 starts and ends on the path of robot 0: it must leave first, yet
+    arrive after robot 0 has passed. Waiting at the start does not do that."""
+    for speed_opt in (False, True):
+        p = MultiRobotPlanner(open_room(), speed_opt=speed_opt)
+        clear = p._system(1 + 4j)[2]
+        a = p._option(np.array([1 + 4j, 11 + 4j]), clear, [], 0.0)
+        x = np.linspace(0, 1, 100)
+        b = p._option(4 + 4 * x + 1j * (4 + np.sin(np.pi * x)), clear, [], 0.0)
+        plan = p._search([[a], [b]])
+        assert plan.ok == speed_opt
+        if plan.ok:
+            check(p, plan, [(1 + 4j, 11 + 4j), (4 + 4j, 8 + 4j)])
+            assert plan.stats["speed_nodes"] > 0
+        else:
+            assert plan.reason == "no_schedule"

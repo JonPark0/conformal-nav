@@ -19,13 +19,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .coordination import (Track, _map_violation, find_conflicts, holds, make_track, start_delays,
-                           verify)
+from .coordination import (Precedence, Track, _map_violation, find_conflicts, groups, holds,
+                           make_track, optimise_speed, schedule_objective, start_delays, verify)
 from .panel import PanelPlanner, PanelSystem
 from .speed import Limits, polygon_clearance
 
 EXIT_OFFSETS = tuple(s * d for d in (0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.4) for s in (-1, 1))
-CONFLICT_COST = 3.0             # s: what an open conflict adds to a node's search priority
+# search priority (s) added per open conflict, and per conflict that no order
+# resolves: first close to the cheapest plan, then greedy for crowded fleets
+CAREFUL, GREEDY = (3.0, 10.0), (30.0, 100.0)
 MAX_DETOUR = 1.5                # slowest candidate / fastest candidate
 
 
@@ -84,6 +86,7 @@ class MultiRobotPlanner:
         self.w_smooth, self.w_curv = w_smooth, w_curv
         self.max_nodes, self.time_limit = max_nodes, time_limit
         self._planner = PanelPlanner(gmap=gmap, homotopy="map", speed=self.limits)
+        self._cache, self._n_speed = {}, 0              # conflicts; speed-optimised nodes
         self._systems = {}      # free component -> (bodies, PanelSystem, clearance)
 
     # -- candidate paths of one robot
@@ -187,12 +190,35 @@ class MultiRobotPlanner:
                        for c in self._conflicts(options, i, a, j, b))
                    for a in range(len(options[i])) for b in range(len(options[j])))
 
-    def _expand(self, options, choice, decided):
+    def _timing(self, tracks, precs, speed):
+        """Node times under the constraints, or None: start delays where they
+        suffice, optimised speeds for groups of robots where they do not."""
+        T = [None] * len(tracks)
+        for g in groups(len(tracks), precs):
+            pos = {r: n for n, r in enumerate(g)}
+            sub = [Precedence(pos[p.first], p.cell_first, pos[p.second], p.cell_second)
+                   for p in precs if p.first in pos]
+            mine = [tracks[r] for r in g]
+            d = start_delays([t.times for t in mine], sub)
+            if d is not None:
+                times = [t.times + x for t, x in zip(mine, d)]
+            elif speed:
+                s = optimise_speed(mine, sub, self.limits, self.w_smooth, iters=3)
+                if s is None:
+                    return None
+                self._n_speed += 1
+                times = s.times
+            else:
+                return None
+            for r, t in zip(g, times):
+                T[r] = t
+        return T
+
+    def _expand(self, options, choice, decided, speed=False):
         """Timing of a node: (T, constraints, open conflicts) or None if the
         decided orders contradict each other. An undecided conflict that the
         timing happens to respect adds its order to the constraints."""
         n = len(options)
-        base = [options[i][choice[i]].track.times for i in range(n)]
         order = {d[:3]: d[3] for d in decided}
         precs, undecided = [], []
         for i, j in itertools.combinations(range(n), 2):
@@ -202,14 +228,13 @@ class MultiRobotPlanner:
                     undecided.append((k, c))
                 else:
                     precs += c.i_first if first == i else c.j_first
-        d = start_delays(base, precs)
-        if d is None:
+        T = self._timing([options[i][choice[i]].track for i in range(n)], precs, speed)
+        if T is None:
             return None
-        T = [t + x for t, x in zip(base, d)]
         conflicts = []
         for k, c in undecided:
             for precs_c in (c.i_first, c.j_first):
-                if precs_c is not None and holds(precs_c, T):
+                if precs_c is not None and holds(precs_c, T, 1e-6):
                     precs += precs_c
                     break
             else:
@@ -220,12 +245,49 @@ class MultiRobotPlanner:
                 conflicts.append((t, c.i, c.j, k, c))
         return T, tuple(precs), conflicts
 
+    def _objective(self, chosen, times):
+        return schedule_objective([o.track for o in chosen], times, self.w_smooth) \
+            + self.w_curv * sum(o.bend for o in chosen)
+
+    def _finish(self, chosen, T, precs):
+        """Verified plan from a conflict-free node, None if it fails the check."""
+        tracks = [o.track for o in chosen]
+        found = [T]
+        if self.speed_opt:
+            s = optimise_speed(tracks, precs, self.limits, self.w_smooth)
+            if s is not None:
+                found.append(s.times)
+        for times in sorted(found, key=lambda t: self._objective(chosen, t)):
+            robots = [t.trajectory(x) for t, x in zip(tracks, times)]
+            if not verify(robots, self.D, self.limits, self.gmap):
+                return FleetPlan(True, robots, options=chosen, precedences=precs,
+                                 stats=dict(objective=self._objective(chosen, times)))
+        return None
+
     def _search(self, options, fixed=None):
-        """Best-first search. fixed: {robot: option index} that must not change."""
+        """Passes over the same search space, each up to max_nodes nodes: start
+        delays only (careful, then greedy), then with speeds optimised where
+        start delays cannot satisfy the orders. fixed: {robot: option index}."""
+        self._cache, self._n_speed = {}, 0
+        deadline = time.monotonic() + self.time_limit
+        passes = [(CAREFUL, False), (GREEDY, False)] + [(GREEDY, True)] * self.speed_opt
+        nodes, plan = 0, None
+        for weights, speed in passes:
+            if plan is not None and plan.reason == "no_schedule" and not speed:
+                continue                                # the space is exhausted already
+            if plan is not None and plan.stats["hopeless"]:
+                break
+            plan = self._search_pass(options, fixed, weights, speed, deadline)
+            nodes += plan.stats["nodes"]
+            if plan.ok:
+                break
+        plan.stats.update(nodes=nodes, speed_nodes=self._n_speed)
+        return plan
+
+    def _search_pass(self, options, fixed, weights, speed, deadline):
+        """Best-first search over (option per robot, decided passing orders)."""
         fixed = fixed or {}
         n = len(options)
-        self._cache = {}
-        deadline = time.monotonic() + self.time_limit
         count = itertools.count()
         branched, rejected, nodes = Counter(), 0, 0
         heap, seen = [], set()
@@ -235,14 +297,18 @@ class MultiRobotPlanner:
             if key in seen:
                 return
             seen.add(key)
-            r = self._expand(options, choice, decided)
+            r = self._expand(options, choice, decided, speed)
             if r is not None:
                 cost = sum(float(t[-1]) for t in r[0])
-                heapq.heappush(heap, (cost + CONFLICT_COST * len(r[2]), len(r[2]), next(count), choice, decided, r))
+                cost += sum(weights[c.i_first is None and c.j_first is None] for *_, c in r[2])
+                heapq.heappush(heap, (cost, len(r[2]), next(count), choice, decided, r))
 
-        def fail(reason):
-            pair = min(branched, key=lambda p: (-branched[p], p)) if branched else ()
-            return FleetPlan(False, [], reason, pair, stats=dict(nodes=nodes, rejected=rejected))
+        def fail(reason, pair=None):
+            hopeless = pair is not None
+            if pair is None and branched:
+                pair = min(branched, key=lambda p: (-branched[p], p))
+            return FleetPlan(False, [], reason, pair or (),
+                             stats=dict(nodes=nodes, rejected=rejected, hopeless=hopeless))
 
         push(tuple(fixed.get(i, 0) for i in range(n)), frozenset())
         while heap:
@@ -251,18 +317,16 @@ class MultiRobotPlanner:
             nodes += 1
             _, _, _, choice, decided, (T, precs, conflicts) = heapq.heappop(heap)
             if not conflicts:
-                chosen = [options[i][choice[i]] for i in range(n)]
-                robots = [o.track.trajectory(t) for o, t in zip(chosen, T)]
-                if verify(robots, self.D, self.limits, self.gmap):
+                plan = self._finish([options[i][choice[i]] for i in range(n)], T, precs)
+                if plan is None:
                     rejected += 1
                     continue
-                return FleetPlan(True, robots, options=chosen, precedences=precs,
-                                 stats=dict(nodes=nodes, rejected=rejected))
+                plan.stats.update(nodes=nodes, rejected=rejected)
+                return plan
             _, i, j, k, c = min(conflicts, key=lambda x: x[:4])
             branched[i, j] += 1
             if c.i_first is None and c.j_first is None and self._never_compatible(options, i, j):
-                branched = Counter({(i, j): 1})
-                return fail("no_schedule")
+                return fail("no_schedule", (i, j))
             if c.i_first is not None:
                 push(choice, decided | {(i, j, k, i)})
             if c.j_first is not None:
