@@ -184,3 +184,14 @@ def test_joint_refinement_with_stationary_and_short_trips():
     tasks = [(1 + 4j, 11 + 4j), (6 + 4j, 6 + 4j), (3 + 2j, 3.1 + 2j)]
     p = MultiRobotPlanner(open_room(), joint=True)
     check(p, p.plan(tasks), tasks)
+
+
+@pytest.mark.parametrize("name,n", [("C1", 2), ("C1", 4), ("C1", 8), ("C2", 2), ("C3", 4), ("C3", 12),
+                                    ("C4", 2), ("C4", 20), ("C5", 2)])
+def test_evaluation_scenarios_are_valid_and_repeatable(name, n):
+    from examples.multi_robot import scenario
+    gm, tasks = scenario(name, n, 0)
+    assert len(tasks) == n and scenario(name, n, 0)[1] == tasks
+    p = MultiRobotPlanner(gm)
+    assert p._check_input(tasks) == ()
+    assert all(p._planner._label(a) == p._planner._label(b) for a, b in tasks)
