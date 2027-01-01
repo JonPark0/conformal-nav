@@ -9,8 +9,8 @@ jobs:
   python:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
@@ -19,8 +19,8 @@ jobs:
   docs:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install "mkdocs-material>=9.5,<10"
@@ -34,7 +34,7 @@ jobs:
       - uses: ros-tooling/setup-ros@v0.7
         with:
           required-ros-distributions: jazzy
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # explicit steps instead of action-ros-ci: its environment carried a broken
       # ROS_AUTOMATIC_DISCOVERY_RANGE value and sourcing setup.sh left PYTHONPATH /
       # LD_LIBRARY_PATH unset on some runs
