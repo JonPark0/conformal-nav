@@ -76,11 +76,17 @@ class MultiRobotPlanner:
     def __init__(self, gmap, radius=0.15, margin=0.1, limits=None, k=6, ds=0.1,
                  speed_opt=True, joint=False, w_smooth=0.05, w_curv=0.2,
                  max_nodes=2000, time_limit=60.0):
+        limits = limits or Limits()
+        if not all(np.isfinite(x) and x >= 0 for x in (radius, margin)):
+            raise ValueError("radius and margin must be finite and >= 0")
+        if not all(np.isfinite(x) and x > 0 for x in (ds, limits.v_max, limits.v_min, limits.a_acc,
+                                                      limits.a_brake, limits.a_lat)):
+            raise ValueError("ds, speed and acceleration limits must be finite and > 0")
         self.gmap = gmap
         self.radius, self.margin = radius, margin
         self.D = 2 * radius + margin
         self.D_check = self.D + ds
-        self.limits = limits or Limits()
+        self.limits = limits
         self.k, self.ds = k, ds
         self.speed_opt, self.joint = speed_opt, joint
         self.w_smooth, self.w_curv = w_smooth, w_curv

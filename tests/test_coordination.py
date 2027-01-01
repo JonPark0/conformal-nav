@@ -167,3 +167,7 @@ def test_speed_handles_short_and_stationary_robots():
     tr = [line(0, 0), line(3j, 0.05 + 3j), line(5j, 0.15 + 5j)]
     s = optimise_speed(tr, [], LIM)
     assert safe(tr, s) and s.times[0][-1] == 0
+
+
+def test_verify_fails_closed_on_undefined_distance():
+    assert "distance" in kinds(verify([line(0, 5).trajectory(), line(5, 0).trajectory()], np.nan, LIM))

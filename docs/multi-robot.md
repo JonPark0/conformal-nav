@@ -22,7 +22,7 @@ else:
 
 | `reason` | meaning |
 |---|---|
-| `invalid_input` | a start or goal is blocked, or two starts / two goals are too close |
+| `invalid_input` | a start or goal is blocked, or two starts / two goals are closer than D + 0.1 m |
 | `no_path` | a goal cannot be reached |
 | `no_schedule` | the search is exhausted: no combination of the candidate paths works |
 | `budget` | `max_nodes` per pass or `time_limit` (search time) reached |
@@ -146,7 +146,8 @@ What the numbers say:
   later at full speed is usually as good as slowing down. It matters when a robot has to leave
   first and arrive last, which start delays cannot do (`tests/test_multi.py`).
 - **Joint refinement** improves the objective by 1.0% in the median: 2.4% with 10 robots, 4.9%
-  with 20, 22% at most (12 robots on the circle), for up to about twice the time.
+  with 20, 22% at most (20 robots), 10% for 12 robots on the circle. It takes 1.6 times as long in
+  the median and up to 8 times in dense scenes.
 
 ## Limits
 

@@ -4,6 +4,7 @@ import pytest
 from conformal_nav.coordination import verify
 from conformal_nav.grid import GridMap
 from conformal_nav.multi import MultiRobotPlanner
+from conformal_nav.speed import Limits
 from examples.scenarios import room, s1
 
 R = 0.15
@@ -195,3 +196,11 @@ def test_evaluation_scenarios_are_valid_and_repeatable(name, n):
     p = MultiRobotPlanner(gm)
     assert p._check_input(tasks) == ()
     assert all(p._planner._label(a) == p._planner._label(b) for a, b in tasks)
+
+
+@pytest.mark.parametrize("kw", [dict(radius=np.nan), dict(margin=np.nan), dict(radius=-1), dict(ds=0),
+                                dict(ds=-0.1), dict(limits=Limits(v_min=0)), dict(limits=Limits(a_brake=0)),
+                                dict(limits=Limits(v_max=np.nan))], ids=str)
+def test_invalid_parameters_are_rejected(kw):
+    with pytest.raises(ValueError):
+        MultiRobotPlanner(open_room(), **kw)

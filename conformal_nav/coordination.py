@@ -372,7 +372,7 @@ def verify(trajs, D, lim: Limits, gmap=None, tol=1e-6):
     for i in range(len(trajs)):
         for j in range(i + 1, len(trajs)):
             d, t = closest_approach(trajs[i], trajs[j])
-            if d < D - tol:
+            if not d >= D - tol:            # also catches nan
                 out.append(Violation("distance", (i, j), t, d))
     for i, tr in enumerate(trajs):
         if gmap is not None:
