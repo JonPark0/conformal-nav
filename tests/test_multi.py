@@ -158,3 +158,29 @@ def test_speed_search_solves_what_start_delays_cannot():
             assert plan.stats["speed_nodes"] > 0
         else:
             assert plan.reason == "no_schedule"
+
+
+def test_joint_refinement_never_makes_the_plan_worse():
+    tasks = SWAP + [(6 + 1j, 6 + 7j)]
+    p = MultiRobotPlanner(open_room(), joint=True)
+    plan = p.plan(tasks)
+    check(p, plan, tasks)
+    assert plan.stats["objective"] < plan.stats["objective_before_joint"]
+
+
+def test_joint_refinement_keeps_the_homotopy_class():
+    occ, A, B = s1()
+    tasks = [(A, B), (B, A)]
+    before = MultiRobotPlanner(gmap(occ)).plan(tasks)
+    p = MultiRobotPlanner(gmap(occ), joint=True)
+    after = p.plan(tasks)
+    check(p, after, tasks)
+    assert after.stats["objective_before_joint"] == before.stats["objective"]
+    for x, y in zip(before.options, after.options):
+        assert x.word == y.word and np.array_equal(np.sign(x.gammas), np.sign(y.gammas))
+
+
+def test_joint_refinement_with_stationary_and_short_trips():
+    tasks = [(1 + 4j, 11 + 4j), (6 + 4j, 6 + 4j), (3 + 2j, 3.1 + 2j)]
+    p = MultiRobotPlanner(open_room(), joint=True)
+    check(p, p.plan(tasks), tasks)

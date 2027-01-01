@@ -87,6 +87,7 @@ class MultiRobotPlanner:
         self.max_nodes, self.time_limit = max_nodes, time_limit
         self._planner = PanelPlanner(gmap=gmap, homotopy="map", speed=self.limits)
         self._cache, self._n_speed = {}, 0              # conflicts; speed-optimised nodes
+        self._fields = {}       # (start, goal) -> LineFrameField
         self._systems = {}      # free component -> (bodies, PanelSystem, clearance)
 
     # -- candidate paths of one robot
@@ -112,6 +113,7 @@ class MultiRobotPlanner:
         pl = self._planner
         bodies, system, clearance = self._system(A)
         cands, fld, _ = pl.plan(A, B, bodies=bodies, system=system)
+        self._fields[A, B] = fld
         hm = pl.homotopy_map(A)
         best = list(pl.last_classes) or [c for c in cands[:1] if c.ok]
         G = [c.gammas for c in best for _ in EXIT_OFFSETS]
@@ -173,7 +175,11 @@ class MultiRobotPlanner:
         none = tuple(i for i, o in enumerate(options) if not o)
         if none:
             return FleetPlan(False, [], "no_path", none)
-        return self._search(options)
+        deadline = time.monotonic() + self.time_limit
+        plan = self._search(options, deadline)
+        if plan.ok and self.joint:
+            plan = self._refine(plan, tasks, deadline)
+        return plan
 
     # -- search over paths and passing orders
     def _conflicts(self, options, i, a, j, b):
@@ -249,11 +255,11 @@ class MultiRobotPlanner:
         return schedule_objective([o.track for o in chosen], times, self.w_smooth) \
             + self.w_curv * sum(o.bend for o in chosen)
 
-    def _finish(self, chosen, T, precs):
+    def _finish(self, chosen, T, precs, polish=True):
         """Verified plan from a conflict-free node, None if it fails the check."""
         tracks = [o.track for o in chosen]
         found = [T]
-        if self.speed_opt:
+        if self.speed_opt and polish:
             s = optimise_speed(tracks, precs, self.limits, self.w_smooth)
             if s is not None:
                 found.append(s.times)
@@ -264,12 +270,11 @@ class MultiRobotPlanner:
                                  stats=dict(objective=self._objective(chosen, times)))
         return None
 
-    def _search(self, options, fixed=None):
+    def _search(self, options, deadline=np.inf):
         """Passes over the same search space, each up to max_nodes nodes: start
         delays only (careful, then greedy), then with speeds optimised where
-        start delays cannot satisfy the orders. fixed: {robot: option index}."""
+        start delays cannot satisfy the orders."""
         self._cache, self._n_speed = {}, 0
-        deadline = time.monotonic() + self.time_limit
         passes = [(CAREFUL, False), (GREEDY, False)] + [(GREEDY, True)] * self.speed_opt
         nodes, plan = 0, None
         for weights, speed in passes:
@@ -277,16 +282,15 @@ class MultiRobotPlanner:
                 continue                                # the space is exhausted already
             if plan is not None and plan.stats["hopeless"]:
                 break
-            plan = self._search_pass(options, fixed, weights, speed, deadline)
+            plan = self._search_pass(options, weights, speed, deadline)
             nodes += plan.stats["nodes"]
             if plan.ok:
                 break
         plan.stats.update(nodes=nodes, speed_nodes=self._n_speed)
         return plan
 
-    def _search_pass(self, options, fixed, weights, speed, deadline):
+    def _search_pass(self, options, weights, speed, deadline, decided=frozenset(), polish=True):
         """Best-first search over (option per robot, decided passing orders)."""
-        fixed = fixed or {}
         n = len(options)
         count = itertools.count()
         branched, rejected, nodes = Counter(), 0, 0
@@ -310,14 +314,14 @@ class MultiRobotPlanner:
             return FleetPlan(False, [], reason, pair or (),
                              stats=dict(nodes=nodes, rejected=rejected, hopeless=hopeless))
 
-        push(tuple(fixed.get(i, 0) for i in range(n)), frozenset())
+        push((0,) * n, decided)
         while heap:
             if nodes >= self.max_nodes or time.monotonic() > deadline:
                 return fail("budget")
             nodes += 1
             _, _, _, choice, decided, (T, precs, conflicts) = heapq.heappop(heap)
             if not conflicts:
-                plan = self._finish([options[i][choice[i]] for i in range(n)], T, precs)
+                plan = self._finish([options[i][choice[i]] for i in range(n)], T, precs, polish)
                 if plan is None:
                     rejected += 1
                     continue
@@ -332,10 +336,64 @@ class MultiRobotPlanner:
             if c.j_first is not None:
                 push(choice, decided | {(i, j, k, j)})
             for r in (i, j):
-                if r in fixed:
-                    continue
                 keep = frozenset(d for d in decided if r not in d[:2])
                 for a in range(len(options[r])):
                     if a != choice[r]:
                         push(choice[:r] + (a,) + choice[r + 1:], keep)
         return fail("no_schedule")
+
+    # -- joint refinement of path shapes and speeds
+    def _variants(self, option, A, B, rng, n=8):
+        """Options near `option`: other circulation magnitudes and exit angles,
+        same signs and same homotopy class."""
+        fld = self._fields.get((A, B))
+        if fld is None or len(option.gammas) != len(fld.hole_idx):
+            return []                                   # a straight segment
+        G = option.gammas * np.exp(rng.normal(0, 0.3, (n, len(option.gammas))))
+        T = option.theta + rng.normal(0, 0.2, n)
+        clearance, hm = self._system(A)[2], self._planner.homotopy_map(A)
+        out = [self._option(c.path, clearance, c.gammas, c.theta, hm=hm)
+               for c in self._planner._evaluate(fld, G, T) if c.ok]
+        return [o for o in out if o is not None and o.word == option.word]
+
+    def _orders(self, chosen, times, skip):
+        """Passing orders of a plan between all robots but `skip`."""
+        single, out = [[o] for o in chosen], set()
+        for i, j in itertools.combinations(range(len(chosen)), 2):
+            if skip in (i, j):
+                continue
+            for k, c in enumerate(self._conflicts(single, i, 0, j, 0)):
+                first = i if c.i_first is not None and holds(c.i_first, times, 1e-5) else j
+                out.add((i, j, k, first))
+        return frozenset(out)
+
+    def _refine(self, plan, tasks, deadline, sweeps=3):
+        """Vary one robot's path at a time, the most delayed first, and keep a
+        variant when the whole plan gets better."""
+        rng = np.random.default_rng(0)
+        before = plan.stats["objective"]
+        tried = accepted = 0
+        for _ in range(sweeps):
+            improved = False
+            late = [r.t[-1] - o.time for r, o in zip(plan.robots, plan.options)]
+            for r in sorted(range(len(tasks)), key=lambda r: (-late[r], r)):
+                if time.monotonic() > deadline:
+                    break
+                decided = self._orders(plan.options, [x.t for x in plan.robots], r)
+                best = None
+                for o in self._variants(plan.options[r], *tasks[r], rng):
+                    tried += 1
+                    single = [[o] if i == r else [p] for i, p in enumerate(plan.options)]
+                    new = self._search_pass(single, CAREFUL, False, deadline, decided, polish=False)
+                    if new.ok and (best is None or new.stats["objective"] < best.stats["objective"]):
+                        best = new
+                if best is None:
+                    continue
+                best = self._finish(best.options, [x.t for x in best.robots], best.precedences)
+                if best is not None and best.stats["objective"] < plan.stats["objective"] - 1e-6:
+                    best.stats = {**plan.stats, **best.stats}
+                    plan, improved, accepted = best, True, accepted + 1
+            if not improved:
+                break
+        plan.stats.update(objective_before_joint=before, joint_tried=tried, joint_accepted=accepted)
+        return plan
