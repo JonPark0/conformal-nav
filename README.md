@@ -86,6 +86,7 @@ Planning time is 0.2-1 s per query in Python and 0.03-0.2 s in C++.
 | tightening to a clearance | `PanelPlanner(shorten=c)` | [shorten.md](docs/shorten.md) |
 | speed profile, time cost, map importance | `conformal_nav.speed`, `conformal_nav.focus` | [speed-focus.md](docs/speed-focus.md) |
 | live replanning with moving obstacles | `conformal_nav.live` | [live.md](docs/live.md) |
+| several robots: paths, passing orders, speeds | `conformal_nav.multi` | [multi-robot.md](docs/multi-robot.md) |
 | surroundings relative to the path | `conformal_nav.relview` | [relative-view.md](docs/relative-view.md) |
 | 3D prototype | `conformal_nav.space3d` | [3d.md](docs/3d.md) |
 | Nav2 global planner plugin (C++) | `ros2/conformal_nav_planner` | [nav2.md](docs/nav2.md) |

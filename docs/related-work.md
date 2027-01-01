@@ -13,6 +13,9 @@ The ingredients are known; this project combines them and puts them on a working
 | S. Waydo, R. Murray, "Vehicle motion planning using stream functions", ICRA 2003 | streamlines of a potential flow with circulation as paths | the closest idea: paths as streamlines, circulation to choose the side |
 | S. Bhattacharya, V. Kumar, M. Likhachev, "Topological constraints in search-based robot path planning", Autonomous Robots 33(3), 2012 | homotopy classes via complex analysis (h-signature) in graph search | homotopy classes from complex analysis; here the class is read from a coarse A* path and imposed through the circulation signs |
 | K. Daniel, A. Nash, S. Koenig, A. Felner, "Theta*: any-angle path planning on grids", JAIR 39, 2010 | any-angle grid search | baseline |
+| P. O'Donnell, T. Lozano-Perez, "Deadlock-free and collision-free coordination of two robot manipulators", ICRA 1989, pp. 484-489 | coordinate two fixed paths by their timing | passing orders in [multi-robot.md](multi-robot.md) |
+| G. Sharon, R. Stern, A. Felner, N. Sturtevant, "Conflict-based search for optimal multi-agent pathfinding", Artificial Intelligence 219, pp. 40-66, 2015 | branch on the first conflict between robots | baseline; the fleet search also branches on conflicts, over orders and candidate streamlines |
+| J. van den Berg, S. Guy, M. Lin, D. Manocha, "Reciprocal n-body collision avoidance", Robotics Research (STAR 70), pp. 3-19, 2011 | each robot takes half of the avoidance, as linear programs in velocity space | baseline (ORCA) |
 | N. Sturtevant, "Benchmarks for grid-based pathfinding", IEEE TCIAIG 4(2), 2012 | MovingAI benchmark maps | external benchmark ([scenarios.md](scenarios.md)) |
 
 ## What is specific here

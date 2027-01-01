@@ -26,6 +26,7 @@ it is a straight line.
 - [Tightening to a clearance](shorten.md)
 - [Speed profile, speed-dependent warp, map importance](speed-focus.md)
 - [Live replanning with moving obstacles](live.md)
+- [Several robots with assigned goals](multi-robot.md)
 - [Surroundings relative to the path](relative-view.md)
 - [3D prototype](3d.md)
 - [Random benchmark](benchmark.md)

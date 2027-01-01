@@ -47,6 +47,7 @@ nav:
       - Tightening: shorten.md
       - Speed and focus: speed-focus.md
       - Live replanning: live.md
+      - Several robots: multi-robot.md
       - Relative view: relative-view.md
       - 3D prototype: 3d.md
   - Results:

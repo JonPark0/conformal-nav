@@ -2,6 +2,7 @@ import numpy as np
 
 from conformal_nav.grid import GridMap
 from conformal_nav.homotopy_map import HomotopyMap, reduce_word
+from conformal_nav.panel import PanelPlanner
 
 
 def room(holes=((3.0, 2.0, 0.5), (7.0, 2.0, 0.5)), W=10.0, H=4.0, res=0.05):
@@ -94,3 +95,11 @@ def test_planner_map_mode_one_candidate_per_class():
     for c in P.last_classes:
         assert hm.word(c.path) == c.word
     assert P.last_classes[0].cost == min(c.cost for c in cands if c.ok)
+
+
+def test_map_without_holes_has_one_class():
+    gm = room(holes=())
+    reps = HomotopyMap(gm, 1 + 2j).representatives(1 + 2j, 9 + 2j)
+    assert len(reps) == 1 and reps[0][0] == ()
+    cands, _, _ = PanelPlanner(gmap=gm, homotopy="map").plan(1 + 2j, 9 + 2j)
+    assert cands[0].ok and abs(cands[0].length - 8) < 0.05

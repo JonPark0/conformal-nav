@@ -128,7 +128,7 @@ class HomotopyMap:
         cross = up | dn
         with np.errstate(divide="ignore", invalid="ignore"):
             t = ya / (ya - yb)
-        x = ua.real + t * (ub.real - ua.real)
+            x = ua.real + t * (ub.real - ua.real)
         hit = cross & (x > 0)
         si, kk = np.nonzero(hit)
         if len(si) == 0:
@@ -224,7 +224,8 @@ class HomotopyMap:
         delta = np.where(up & (x > 0), 1, 0) - np.where(dn & (x > 0), 1, 0)
         # lift to layers: layer code <-> vector in [-max_turns, max_turns]^n
         nl = L ** n
-        vec = np.array(np.unravel_index(np.arange(nl), (L,) * n)).T.reshape(nl, n) - max_turns
+        vec = np.array(np.unravel_index(np.arange(nl), (L,) * n)).T.reshape(nl, n) - max_turns \
+            if n else np.zeros((1, 0), int)
         rows, cols, data = [], [], []
         for s_, t_, dl in ((U, V, delta), (V, U, -delta)):
             for li in range(nl):
