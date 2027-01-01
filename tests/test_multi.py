@@ -23,6 +23,12 @@ def hall(width):
     return gmap(occ | ((abs(yy - 4) > width / 2) & (xx > 3) & (xx < 9)))
 
 
+def lane(width):
+    """Dead-end lane over the whole map: nowhere to let another robot pass."""
+    occ, _, yy = room()
+    return gmap(occ | (abs(yy - 4) > width / 2))
+
+
 def split_room():
     occ, xx, _ = room()
     return gmap(occ | (abs(xx - 6) < 0.1))
@@ -68,3 +74,58 @@ def test_bad_inputs_are_reported():
 def test_unreachable_goal_is_reported():
     r = MultiRobotPlanner(split_room()).plan([(1 + 4j, 2 + 6j), (2 + 2j, 10 + 4j)])
     assert not r.ok and r.reason == "no_path" and r.blocking == (1,) and r.robots == []
+
+
+# ------------------------------------------------------------ whole plans
+SWAP = [(1 + 4j, 11 + 4j), (11 + 4j, 1 + 4j)]
+CROSS = [(1 + 4j, 11 + 4j), (6 + 1j, 6 + 7j)]
+
+
+def check(p, plan, tasks):
+    assert plan.ok, (plan.reason, plan.blocking)
+    assert verify(plan.robots, 2 * p.radius + p.margin, p.limits, p.gmap) == []
+    assert len(plan.robots) == len(tasks)
+    for r, (a, b) in zip(plan.robots, tasks):
+        assert abs(r.at(0) - a) < 1e-9 and abs(r.at(1e9) - b) < 1e-9
+
+
+@pytest.mark.parametrize("tasks", [
+    [],
+    [(1 + 4j, 11 + 4j)],
+    CROSS,
+    SWAP,
+    [(1 + 4j, 11 + 4j), (4 + 4j, 4 + 7j)],            # start on another path
+    [(1 + 4j, 11 + 4j), (6 + 4j, 6 + 4j)],            # parked robot on the line
+], ids=["none", "one", "cross", "swap", "start_on_path", "parked"])
+def test_open_room(tasks):
+    p = MultiRobotPlanner(open_room())
+    check(p, p.plan(tasks), tasks)
+
+
+@pytest.mark.parametrize("width", [1.6, 0.7])        # pass inside; wait in the room at the end
+def test_swap_through_a_hall(width):
+    p = MultiRobotPlanner(hall(width))
+    check(p, p.plan(SWAP), SWAP)
+
+
+def test_swap_in_a_one_robot_lane_fails_safely():
+    r = MultiRobotPlanner(lane(0.7)).plan(SWAP)
+    assert not r.ok and r.reason == "no_schedule" and r.blocking == (0, 1) and r.robots == []
+
+
+def test_same_input_same_plan():
+    tasks = SWAP + [(6 + 1j, 6 + 7j)]
+    a, b = (MultiRobotPlanner(open_room()).plan(tasks) for _ in range(2))
+    assert a.ok and all(np.array_equal(x.t, y.t) for x, y in zip(a.robots, b.robots))
+
+
+def test_node_budget_is_reported():
+    r = MultiRobotPlanner(open_room(), max_nodes=1).plan(SWAP)
+    assert not r.ok and r.reason == "budget" and r.blocking == (0, 1)
+
+
+def test_eight_robots_cross_one_point():
+    a = np.exp(2j * np.pi * np.arange(8) / 8)
+    tasks = [(6 + 4j + 3.3 * z, 6 + 4j - 3.3 * z) for z in a]
+    p = MultiRobotPlanner(open_room())
+    check(p, p.plan(tasks), tasks)

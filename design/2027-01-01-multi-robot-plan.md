@@ -296,10 +296,11 @@ def test_open_room(tasks):
     p = MultiRobotPlanner(open_room())
     check(p, p.plan(tasks), tasks)
 
-def test_wide_hall_passes_and_narrow_hall_fails_safely():
+def test_halls_are_solved_and_dead_end_lane_fails_safely():
     tasks = [(1 + 4j, 11 + 4j), (11 + 4j, 1 + 4j)]
-    p = MultiRobotPlanner(hall(1.6)); check(p, p.plan(tasks), tasks)
-    r = MultiRobotPlanner(hall(0.7)).plan(tasks)
+    for w in (1.6, 0.7):                     # pass inside; wait in the room at the end
+        p = MultiRobotPlanner(hall(w)); check(p, p.plan(tasks), tasks)
+    r = MultiRobotPlanner(lane(0.7)).plan(tasks)
     assert not r.ok and r.reason == "no_schedule" and r.blocking == (0, 1) and r.robots == []
 
 def test_same_input_same_plan():
@@ -316,7 +317,7 @@ def test_same_input_same_plan():
   - 충돌 구간은 `(i, 후보 i, j, 후보 j)`로 캐시한다.
   - 정하지 않은 구간은 현재 시간에서 어느 한 순서가 성립하면 충돌이 아니다. 완료할 때 그 순서를 `precedences`에 명시한다.
   - 가장 이른 충돌은 구간에 두 로봇이 모두 있게 되는 첫 시각으로 고른다. 두 순서가 모두 불가능한 쌍은 시각 0으로 보고 후보 변경만 분기한다.
-  - 우선순위는 `(도착 시간 합, 정하지 않은 충돌 수, 생성 번호)`다.
+  - 우선순위는 `(도착 시간 합 + 3 s * 정하지 않은 충돌 수, 생성 번호)`다. 충돌 수를 더하지 않으면 8대 이상에서 한도 안에 해를 찾지 못했다.
   - 양의 순환이 있는 노드는 이 작업에서는 버린다.
   - `blocking`은 가장 많이 분기된 로봇 쌍이며, 같으면 번호가 작은 쌍이다.
   - 반환 전 `verify` 위반이 있으면 그 노드를 버리고 `stats["rejected"]`를 늘린다.

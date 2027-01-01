@@ -11,15 +11,21 @@ serves all robots.
 """
 from __future__ import annotations
 
+import heapq
+import itertools
+import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from .coordination import Track, _map_violation, make_track
+from .coordination import (Track, _map_violation, find_conflicts, holds, make_track, start_delays,
+                           verify)
 from .panel import PanelPlanner, PanelSystem
 from .speed import Limits, polygon_clearance
 
 EXIT_OFFSETS = tuple(s * d for d in (0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.4) for s in (-1, 1))
+CONFLICT_COST = 3.0             # s: what an open conflict adds to a node's search priority
 MAX_DETOUR = 1.5                # slowest candidate / fastest candidate
 
 
@@ -164,4 +170,108 @@ class MultiRobotPlanner:
         none = tuple(i for i, o in enumerate(options) if not o)
         if none:
             return FleetPlan(False, [], "no_path", none)
-        raise NotImplementedError
+        return self._search(options)
+
+    # -- search over paths and passing orders
+    def _conflicts(self, options, i, a, j, b):
+        """Conflicts of robot i on option a with robot j on option b (i < j)."""
+        oi, oj = options[i][a], options[j][b]
+        key = (i, j, id(oi), id(oj))
+        if key not in self._cache:
+            self._cache[key] = (oi, oj, find_conflicts(oi.track, oj.track, self.D_check, i, j))
+        return self._cache[key][2]
+
+    def _never_compatible(self, options, i, j):
+        """True if no pair of options of robots i and j has a passing order."""
+        return all(any(c.i_first is None and c.j_first is None
+                       for c in self._conflicts(options, i, a, j, b))
+                   for a in range(len(options[i])) for b in range(len(options[j])))
+
+    def _expand(self, options, choice, decided):
+        """Timing of a node: (T, constraints, open conflicts) or None if the
+        decided orders contradict each other. An undecided conflict that the
+        timing happens to respect adds its order to the constraints."""
+        n = len(options)
+        base = [options[i][choice[i]].track.times for i in range(n)]
+        order = {d[:3]: d[3] for d in decided}
+        precs, undecided = [], []
+        for i, j in itertools.combinations(range(n), 2):
+            for k, c in enumerate(self._conflicts(options, i, choice[i], j, choice[j])):
+                first = order.get((i, j, k))
+                if first is None:
+                    undecided.append((k, c))
+                else:
+                    precs += c.i_first if first == i else c.j_first
+        d = start_delays(base, precs)
+        if d is None:
+            return None
+        T = [t + x for t, x in zip(base, d)]
+        conflicts = []
+        for k, c in undecided:
+            for precs_c in (c.i_first, c.j_first):
+                if precs_c is not None and holds(precs_c, T):
+                    precs += precs_c
+                    break
+            else:
+                if c.i_first is None and c.j_first is None:
+                    t = 0.0
+                else:
+                    t = float(np.min(np.maximum(T[c.i][c.cells[:, 0]], T[c.j][c.cells[:, 1]])))
+                conflicts.append((t, c.i, c.j, k, c))
+        return T, tuple(precs), conflicts
+
+    def _search(self, options, fixed=None):
+        """Best-first search. fixed: {robot: option index} that must not change."""
+        fixed = fixed or {}
+        n = len(options)
+        self._cache = {}
+        deadline = time.monotonic() + self.time_limit
+        count = itertools.count()
+        branched, rejected, nodes = Counter(), 0, 0
+        heap, seen = [], set()
+
+        def push(choice, decided):
+            key = (choice, decided)
+            if key in seen:
+                return
+            seen.add(key)
+            r = self._expand(options, choice, decided)
+            if r is not None:
+                cost = sum(float(t[-1]) for t in r[0])
+                heapq.heappush(heap, (cost + CONFLICT_COST * len(r[2]), len(r[2]), next(count), choice, decided, r))
+
+        def fail(reason):
+            pair = min(branched, key=lambda p: (-branched[p], p)) if branched else ()
+            return FleetPlan(False, [], reason, pair, stats=dict(nodes=nodes, rejected=rejected))
+
+        push(tuple(fixed.get(i, 0) for i in range(n)), frozenset())
+        while heap:
+            if nodes >= self.max_nodes or time.monotonic() > deadline:
+                return fail("budget")
+            nodes += 1
+            _, _, _, choice, decided, (T, precs, conflicts) = heapq.heappop(heap)
+            if not conflicts:
+                chosen = [options[i][choice[i]] for i in range(n)]
+                robots = [o.track.trajectory(t) for o, t in zip(chosen, T)]
+                if verify(robots, self.D, self.limits, self.gmap):
+                    rejected += 1
+                    continue
+                return FleetPlan(True, robots, options=chosen, precedences=precs,
+                                 stats=dict(nodes=nodes, rejected=rejected))
+            _, i, j, k, c = min(conflicts, key=lambda x: x[:4])
+            branched[i, j] += 1
+            if c.i_first is None and c.j_first is None and self._never_compatible(options, i, j):
+                branched = Counter({(i, j): 1})
+                return fail("no_schedule")
+            if c.i_first is not None:
+                push(choice, decided | {(i, j, k, i)})
+            if c.j_first is not None:
+                push(choice, decided | {(i, j, k, j)})
+            for r in (i, j):
+                if r in fixed:
+                    continue
+                keep = frozenset(d for d in decided if r not in d[:2])
+                for a in range(len(options[r])):
+                    if a != choice[r]:
+                        push(choice[:r] + (a,) + choice[r + 1:], keep)
+        return fail("no_schedule")

@@ -128,7 +128,7 @@ class HomotopyMap:
         cross = up | dn
         with np.errstate(divide="ignore", invalid="ignore"):
             t = ya / (ya - yb)
-        x = ua.real + t * (ub.real - ua.real)
+            x = ua.real + t * (ub.real - ua.real)
         hit = cross & (x > 0)
         si, kk = np.nonzero(hit)
         if len(si) == 0:
