@@ -1,0 +1,180 @@
+"""Timing of several robots on fixed paths: who goes first, and how fast.
+
+A path is cut into cells of equal arc length. Two paths are in conflict where
+cells of one come within D_check of cells of the other; every connected region
+of such cell pairs is passed by one robot first. The order is a constraint
+between node times, T_second[m] >= T_first[n + 1], so it is linear in the start
+delays and in the slowness u = dt/ds of the cells.
+
+Nothing here knows about the flow field: paths come in as complex polylines.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .speed import Limits, curvature, profile_from
+
+
+# ------------------------------------------------------------------ one robot
+@dataclass
+class Trajectory:
+    path: np.ndarray            # complex nodes
+    t: np.ndarray               # node times; t[0] is the start delay
+    v_limit: np.ndarray         # speed limit per cell
+    cell: np.ndarray = None     # arc length per cell (default: chord lengths)
+
+    def at(self, t):
+        """Position at time t (waits at the first node, parks at the last)."""
+        p = np.interp(t, self.t, self.path.real) + 1j * np.interp(t, self.t, self.path.imag)
+        return complex(p) if np.ndim(t) == 0 else p
+
+
+@dataclass
+class Track:
+    """A path in cells of equal arc length with its speed limits."""
+    points: np.ndarray          # M + 1 complex nodes
+    ds: float                   # cell length (m), <= the requested one
+    u_min: np.ndarray           # M, smallest slowness (s/m); ends: start / stop from rest
+    u_solo: np.ndarray          # M, fastest slowness under the acceleration limits
+
+    @property
+    def times(self):
+        """Node times of the fastest profile, starting at 0."""
+        return self.node_times(self.u_solo)
+
+    def node_times(self, u, delay=0.0):
+        return delay + np.concatenate([[0.0], np.cumsum(np.asarray(u) * self.ds)])
+
+    def trajectory(self, times=None):
+        M = len(self.u_min)
+        with np.errstate(divide="ignore"):
+            v = 1 / self.u_min
+        return Trajectory(self.points, self.times if times is None else np.asarray(times, float),
+                          v, np.full(M, self.ds))
+
+
+def _fastest_next(u, c):
+    """Smallest x with u - x <= c x^3: the slowness after one cell of full
+    acceleration (or, backwards, before one cell of full braking)."""
+    lo, hi = 0.0, u
+    for _ in range(60):
+        m = 0.5 * (lo + hi)
+        if u - m > c * m ** 3:
+            lo = m
+        else:
+            hi = m
+    return hi
+
+
+def _end_slowness(M, ds, lim):
+    """Slowness of the first and last cell: start from rest, stop at the end."""
+    if M == 1:                          # accelerate and brake within one cell
+        u = np.sqrt(2 * (1 / lim.a_acc + 1 / lim.a_brake) / ds)
+        return u, u
+    return np.sqrt(2 / (lim.a_acc * ds)), np.sqrt(2 / (lim.a_brake * ds))
+
+
+def make_track(path, clearance, lim: Limits = None, ds=0.1):
+    """clearance: callable (complex points -> metres)."""
+    lim = lim or Limits()
+    p = np.asarray(path, complex)
+    s = np.concatenate([[0.0], np.cumsum(np.abs(np.diff(p)))])
+    L = float(s[-1])
+    if L < 1e-9:                        # a robot that stays where it is
+        return Track(np.array([p[0], p[0]]), 0.0, np.zeros(1), np.zeros(1))
+    M = max(1, int(np.ceil(L / ds - 1e-9)))
+    si = np.linspace(0, L, M + 1)
+    q = np.interp(si, s, p.real) + 1j * np.interp(si, s, p.imag)
+    h = L / M
+    _, _, v_clear, v_curv = profile_from(si, np.asarray(clearance(q), float), curvature(q, si), lim)
+    v = np.minimum(v_clear, v_curv)
+    u_min = 1 / np.minimum(v[1:], v[:-1])
+    first, last = _end_slowness(M, h, lim)
+    u_min[0] = max(u_min[0], first)
+    u_min[-1] = max(u_min[-1], last)
+    u = u_min.copy()
+    for k in range(1, M):
+        u[k] = max(u[k], _fastest_next(u[k - 1], h * lim.a_acc))
+    for k in range(M - 2, -1, -1):
+        u[k] = max(u[k], _fastest_next(u[k + 1], h * lim.a_brake))
+    return Track(q, h, u_min, u)
+
+
+# ---------------------------------------------------------------- verification
+@dataclass
+class Violation:
+    kind: str                   # "distance" | "map" | "speed" | "acceleration"
+    robots: tuple
+    time: float
+    value: float
+
+
+def closest_approach(a: Trajectory, b: Trajectory):
+    """(distance, time) of the closest approach over all t >= 0, exactly: both
+    robots move linearly between the merged node times, so does the offset."""
+    t = np.unique(np.concatenate([[0.0], a.t, b.t]))
+    r = a.at(t) - b.at(t)
+    if len(t) == 1:
+        return float(abs(r[0])), float(t[0])
+    d = np.diff(r)
+    n2 = np.abs(d) ** 2
+    w = np.clip(-(r[:-1] * np.conj(d)).real / np.where(n2 > 0, n2, 1.0), 0, 1)
+    dist = np.abs(r[:-1] + w * d)
+    k = int(np.argmin(dist))
+    return float(dist[k]), float(t[k] + w[k] * (t[k + 1] - t[k]))
+
+
+def _map_violation(tr, gmap):
+    for k, (p, q) in enumerate(zip(tr.path[:-1], tr.path[1:])):
+        n = max(1, int(np.ceil(abs(q - p) / (0.25 * gmap.res))))
+        w = np.arange(n + 1) / n
+        c = (p + w * (q - p) - gmap.origin) / gmap.res
+        i, j = np.floor(c.imag).astype(int), np.floor(c.real).astype(int)
+        out = (i < 0) | (j < 0) | (i >= gmap.H) | (j >= gmap.W)
+        bad = out | gmap.occ[np.clip(i, 0, gmap.H - 1), np.clip(j, 0, gmap.W - 1)]
+        if bad.any():
+            m = int(np.argmax(bad))
+            return float(tr.t[k] + w[m] * (tr.t[k + 1] - tr.t[k]))
+    return None
+
+
+def verify(trajs, D, lim: Limits, gmap=None, tol=1e-6):
+    """Independent check of a finished plan; [] when it is safe. Reports the
+    worst violation of each kind per robot (distance: per pair)."""
+    out = []
+    for i in range(len(trajs)):
+        for j in range(i + 1, len(trajs)):
+            d, t = closest_approach(trajs[i], trajs[j])
+            if d < D - tol:
+                out.append(Violation("distance", (i, j), t, d))
+    for i, tr in enumerate(trajs):
+        if gmap is not None:
+            t = _map_violation(tr, gmap)
+            if t is not None:
+                out.append(Violation("map", (i,), t, 0.0))
+        chord = np.abs(np.diff(tr.path))
+        L = chord if tr.cell is None else np.maximum(tr.cell, chord)
+        dt = np.diff(tr.t)
+        if L.sum() < 1e-9:
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"):
+            v = np.where(L > 0, L / dt, 0.0)
+        over = v - tr.v_limit
+        k = int(np.argmax(over))
+        if over[k] > tol or dt.min() < 0:
+            out.append(Violation("speed", (i,), float(tr.t[k]), float(v[k])))
+        M = len(L)
+        first, last = _end_slowness(M, L[0], lim)[0], _end_slowness(M, L[-1], lim)[1]
+        if dt[0] < first * L[0] - tol:
+            out.append(Violation("acceleration", (i,), float(tr.t[0]), float(v[0] / dt[0])))
+        if dt[-1] < last * L[-1] - tol:
+            out.append(Violation("acceleration", (i,), float(tr.t[-1]), float(-v[-1] / dt[-1])))
+        if M > 1:
+            a = np.diff(v) / (0.5 * (dt[1:] + dt[:-1]))
+            over = np.maximum(a - lim.a_acc, -a - lim.a_brake)
+            k = int(np.argmax(over))
+            if over[k] > tol:
+                out.append(Violation("acceleration", (i,), float(tr.t[k + 1]), float(a[k])))
+    return out
