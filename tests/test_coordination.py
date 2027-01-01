@@ -1,6 +1,7 @@
 import numpy as np
 
-from conformal_nav.coordination import Trajectory, make_track, verify
+from conformal_nav.coordination import (Precedence, Trajectory, find_conflicts, holds, make_track,
+                                        start_delays, verify)
 from conformal_nav.grid import GridMap
 from conformal_nav.speed import Limits
 
@@ -74,3 +75,59 @@ def test_verify_map_speed_and_acceleration():
 def test_trajectory_position_is_clamped():
     t = traj(0, 10, 2, 12)
     assert t.at(0) == 0 and abs(t.at(7) - 5) < 1e-12 and t.at(99) == 10
+
+
+# ------------------------------------------------------------ conflicts, start delays
+def test_crossing_is_one_conflict_and_delay_is_safe():
+    a, b = line(-5, 5), line(-5j, 5j)
+    c, = find_conflicts(a, b, 0.5)
+    for precs, late in ((c.i_first, 1), (c.j_first, 0)):
+        d = start_delays([a.times, b.times], precs)
+        assert d[1 - late] == 0 and 0 < d[late] < 3
+        T = [a.times + d[0], b.times + d[1]]
+        assert holds(precs, T)
+        assert verify([a.trajectory(T[0]), b.trajectory(T[1])], 0.4, LIM) == []
+    assert not holds(c.i_first, [a.times, b.times])
+
+
+def test_following_does_not_wait_for_the_whole_lane():
+    a, b = line(0, 10), line(-1, 9)
+    c, = find_conflicts(a, b, 0.5)
+    assert c.j_first is None                          # a's start blocks b
+    d = start_delays([a.times, b.times], c.i_first)
+    assert d[1] < 2
+    assert verify([a.trajectory(a.times + d[0]), b.trajectory(b.times + d[1])], 0.4, LIM) == []
+
+
+def test_parked_goal_must_be_passed_first():
+    c, = find_conflicts(line(0, 5), line(5 - 5j, 5 + 5j), 0.5)
+    assert c.i_first is None and c.j_first is not None
+
+
+def test_head_on_in_one_lane_has_no_order():
+    c, = find_conflicts(line(0, 5), line(5, 0), 0.5)
+    assert c.i_first is None and c.j_first is None
+
+
+def test_disjoint_paths_and_positive_cycle():
+    assert find_conflicts(line(0, 5), line(3j, 5 + 3j), 0.5) == []
+    t = line(0, 10).times
+    assert start_delays([t, t], [Precedence(1, 19, 0, 10), Precedence(0, 89, 1, 80)]) is None
+
+
+def test_orders_are_safe_on_random_crossings():
+    rng = np.random.default_rng(1)
+    n = 0
+    for _ in range(60):
+        z = rng.uniform(0, 6, 8)
+        a, b = line(z[0] + 1j * z[1], z[2] + 1j * z[3]), line(z[4] + 1j * z[5], z[6] + 1j * z[7])
+        cs = find_conflicts(a, b, 0.5, 0, 1)
+        if len(cs) != 1:
+            continue
+        for precs in (cs[0].i_first, cs[0].j_first):
+            if precs is not None:
+                d = start_delays([a.times, b.times], precs)
+                T = [a.times + d[0], b.times + d[1]]
+                assert verify([a.trajectory(T[0]), b.trajectory(T[1])], 0.4, LIM) == []
+                n += 1
+    assert n > 10

@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import ndimage
 
 from .speed import Limits, curvature, profile_from
 
@@ -100,6 +101,82 @@ def make_track(path, clearance, lim: Limits = None, ds=0.1):
     for k in range(M - 2, -1, -1):
         u[k] = max(u[k], _fastest_next(u[k + 1], h * lim.a_brake))
     return Track(q, h, u_min, u)
+
+
+# ------------------------------------------------------- conflicts and orders
+@dataclass(frozen=True)
+class Precedence:
+    """T[second][cell_second] >= T[first][cell_first + 1]: `second` enters its
+    cell only after `first` has left its own."""
+    first: int
+    cell_first: int
+    second: int
+    cell_second: int
+
+
+@dataclass
+class Conflict:
+    """One connected region of cell pairs of robots i and j that are too close.
+    i_first / j_first: constraints of each passing order, None if impossible."""
+    i: int
+    j: int
+    i_first: tuple
+    j_first: tuple
+    cells: np.ndarray           # (n, 2) cell pairs
+
+
+def _order(first, second, cf, cs, M_first):
+    """Constraints for `first` passing a region before `second`; cf, cs: the
+    region's cells of either robot. For each cell m of `second`, `first` must
+    have left the last cell that conflicts with m; following is allowed."""
+    if cf.max() == M_first - 1 or cs.min() == 0:
+        return None             # `first` parks inside / `second` starts inside
+    out, far = [], -1
+    for m in np.unique(cs):
+        n = int(cf[cs == m].max())
+        if n > far:             # otherwise implied by an earlier cell
+            out.append(Precedence(first, n, second, int(m)))
+            far = n
+    return tuple(out)
+
+
+def find_conflicts(ti: Track, tj: Track, D_check, i=0, j=1):
+    """Conflicts of two tracks. D_check must exceed the distance to keep by one
+    cell length: then cell pairs outside all regions are safe everywhere."""
+    ci = 0.5 * (ti.points[1:] + ti.points[:-1])
+    cj = 0.5 * (tj.points[1:] + tj.points[:-1])
+    lab, n = ndimage.label(np.abs(ci[:, None] - cj[None, :]) < D_check, structure=np.ones((3, 3)))
+    out = []
+    for k in range(1, n + 1):
+        a, b = np.nonzero(lab == k)
+        out.append(Conflict(i, j, _order(i, j, a, b, len(ci)), _order(j, i, b, a, len(cj)),
+                            np.c_[a, b]))
+    return out
+
+
+def start_delays(times, precs):
+    """Earliest start delays that satisfy precs with the node times fixed
+    (longest paths), or None if the orders contradict each other."""
+    d = np.zeros(len(times))
+    edges = {}
+    for p in precs:
+        w = float(times[p.first][p.cell_first + 1] - times[p.second][p.cell_second])
+        e = (p.first, p.second)
+        edges[e] = max(edges.get(e, -np.inf), w)
+    for _ in range(len(times) + 1):
+        moved = False
+        for (a, b), w in edges.items():
+            if d[a] + w > d[b] + 1e-9:
+                d[b] = d[a] + w
+                moved = True
+        if not moved:
+            return d
+    return None
+
+
+def holds(precs, T, tol=1e-9):
+    """Do the node times T satisfy all constraints?"""
+    return all(T[p.second][p.cell_second] >= T[p.first][p.cell_first + 1] - tol for p in precs)
 
 
 # ---------------------------------------------------------------- verification
