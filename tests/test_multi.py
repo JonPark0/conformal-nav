@@ -204,3 +204,49 @@ def test_evaluation_scenarios_are_valid_and_repeatable(name, n):
 def test_invalid_parameters_are_rejected(kw):
     with pytest.raises(ValueError):
         MultiRobotPlanner(open_room(), **kw)
+
+
+def test_robots_that_do_not_meet_are_not_widened():
+    plan = MultiRobotPlanner(open_room()).plan([(1 + 1.5j, 11 + 1.5j), (1 + 6.5j, 11 + 6.5j)])
+    assert plan.ok and plan.stats["widened"] == ()
+
+
+def test_candidates_are_widened_when_the_first_ones_cannot_pass():
+    """Head on in an open room: the single best paths coincide."""
+    p = MultiRobotPlanner(open_room())
+    tasks = [(1 + 4j, 11 + 4j), (11 + 4j, 1 + 4j)]
+    assert not p._search([p._base(a, b)[0] for a, b in tasks]).ok
+    plan = p.plan(tasks)
+    assert plan.ok and plan.stats["widened"] == (0, 1)
+
+
+def test_failure_is_reported_only_after_widening():
+    p = MultiRobotPlanner(open_room(), max_nodes=1)
+    plan = p.plan([(1 + 4j, 11 + 4j), (11 + 4j, 1 + 4j)])
+    assert not plan.ok and plan.reason == "budget" and plan.stats["widened"] == (0, 1)
+
+
+def test_workers_do_not_change_the_plan():
+    tasks = CROSS + [(2 + 2j, 10 + 6j)]
+    a = MultiRobotPlanner(open_room(), joint=True).plan(tasks)
+    b = MultiRobotPlanner(open_room(), joint=True, workers=3).plan(tasks)
+    assert a.ok and b.ok
+    for x, y in zip(a.robots, b.robots):
+        assert np.array_equal(x.path, y.path) and np.array_equal(x.t, y.t)
+
+
+@pytest.mark.parametrize("n", [0, -1, 1.5])
+def test_invalid_workers_are_rejected(n):
+    with pytest.raises(ValueError):
+        MultiRobotPlanner(open_room(), workers=n)
+
+
+def test_more_candidates_for_late_robots_never_make_the_plan_worse(monkeypatch):
+    tasks = [(2 + 2j, 10 + 6j), (2 + 6j, 10 + 2j), (6 + 1j, 6 + 7j)]
+    p = MultiRobotPlanner(open_room())
+    with_step = p.plan(tasks)
+    check(p, with_step, tasks)
+    monkeypatch.setattr("conformal_nav.multi.LATE", np.inf)
+    without = p.plan(tasks)
+    assert set(with_step.stats["widened"]) > set(without.stats["widened"])
+    assert with_step.stats["objective"] <= without.stats["objective"] + 1e-9

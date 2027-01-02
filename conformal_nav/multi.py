@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import multiprocessing
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -21,14 +22,29 @@ import numpy as np
 
 from .coordination import (Precedence, Track, _map_violation, find_conflicts, groups, holds,
                            make_track, optimise_speed, schedule_objective, start_delays, verify)
-from .panel import PanelPlanner, PanelSystem
+from .panel import LineFrameField, PanelPlanner, PanelSystem
 from .speed import Limits, polygon_clearance
 
 EXIT_OFFSETS = tuple(s * d for d in (0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.4) for s in (-1, 1))
+FEW_OFFSETS = (-1.5, -0.6, 0.6, 1.5)
 # search priority (s) added per open conflict, and per conflict that no order
 # resolves: first close to the cheapest plan, then greedy for crowded fleets
 CAREFUL, GREEDY = (3.0, 10.0), (30.0, 100.0)
 MAX_DETOUR = 1.5                # slowest candidate / fastest candidate
+FIRST_NODES = 200               # nodes per pass while some robots have few candidates
+LATE = 0.5                      # delay (s) that is worth more candidates
+
+_shared = None                  # planner of a worker process
+
+
+def _share(planner):
+    global _shared
+    _shared = planner
+
+
+def _call(job):
+    name, args = job
+    return getattr(_shared, name)(*args)
 
 
 @dataclass
@@ -71,17 +87,24 @@ class MultiRobotPlanner:
 
     gmap: GridMap already inflated by `radius`. The distance between two robot
     centres stays >= 2 radius + margin. Robots occupy their start from t = 0 and
-    stay at their goal."""
+    stay at their goal.
+
+    workers: processes for the candidate paths (forked per plan() call; where
+    fork is not available everything runs in this process). The plan does not
+    depend on it. Keep 1 in a process that runs other threads."""
 
     def __init__(self, gmap, radius=0.15, margin=0.1, limits=None, k=6, ds=0.1,
                  speed_opt=True, joint=False, w_smooth=0.05, w_curv=0.2,
-                 max_nodes=2000, time_limit=60.0):
+                 max_nodes=2000, time_limit=60.0, workers=1):
         limits = limits or Limits()
         if not all(np.isfinite(x) and x >= 0 for x in (radius, margin)):
             raise ValueError("radius and margin must be finite and >= 0")
         if not all(np.isfinite(x) and x > 0 for x in (ds, limits.v_max, limits.v_min, limits.a_acc,
                                                       limits.a_brake, limits.a_lat)):
             raise ValueError("ds, speed and acceleration limits must be finite and > 0")
+        if workers != int(workers) or workers < 1:
+            raise ValueError("workers must be an integer >= 1")
+        self.workers = int(workers)
         self.gmap = gmap
         self.radius, self.margin = radius, margin
         self.D = 2 * radius + margin
@@ -93,7 +116,6 @@ class MultiRobotPlanner:
         self.max_nodes, self.time_limit = max_nodes, time_limit
         self._planner = PanelPlanner(gmap=gmap, homotopy="map", speed=self.limits)
         self._cache, self._n_speed = {}, 0              # conflicts; speed-optimised nodes
-        self._fields = {}       # (start, goal) -> LineFrameField
         self._systems = {}      # free component -> (bodies, PanelSystem, clearance)
 
     # -- candidate paths of one robot
@@ -114,33 +136,48 @@ class MultiRobotPlanner:
         return PathOption(path, track, word, np.asarray(gammas), float(theta), _bend(path),
                           float(track.times[-1]))
 
-    def _trace(self, A, B):
-        """Streamline options of all classes, best of each class first."""
-        pl = self._planner
-        bodies, system, clearance = self._system(A)
-        cands, fld, _ = pl.plan(A, B, bodies=bodies, system=system)
-        self._fields[A, B] = fld
-        hm = pl.homotopy_map(A)
-        best = list(pl.last_classes) or [c for c in cands[:1] if c.ok]
-        G = [c.gammas for c in best for _ in EXIT_OFFSETS]
-        T = [c.theta + d for c in best for d in EXIT_OFFSETS]
-        more = pl._evaluate(fld, np.array(G), T) if best else []
-        out = [self._option(c.path, clearance, c.gammas, c.theta, hm=hm) for c in best + more if c.ok]
+    def _usable(self, cands, A):
+        clearance, hm = self._system(A)[2], self._planner.homotopy_map(A)
+        out = [self._option(c.path, clearance, c.gammas, c.theta, hm=hm) for c in cands if c.ok]
         return [o for o in out if o is not None]
 
-    def options(self, A, B):
-        """Up to k different paths A -> B, fastest first; [] if there is none."""
-        A, B = complex(A), complex(B)
+    def _base(self, A, B):
+        """(options, seeds): the best streamline of each homotopy class, fastest
+        first, and the (gammas, theta) that _widen varies; [] if it cannot."""
         pl = self._planner
         if pl._label(A) != pl._label(B):
-            return []
-        _, _, clearance = self._system(A)
+            return [], []
+        bodies, system, clearance = self._system(A)
         straight = self._option(np.array([A, B]), clearance, [], 0.0)
         if abs(B - A) <= 2 * self.ds and straight is not None:
-            return [straight]                           # nothing to choose on one or two cells
-        pool = sorted(self._trace(A, B), key=lambda o: o.time)
+            return [straight], []                       # nothing to choose on one or two cells
+        cands, _, _ = pl.plan(A, B, bodies=bodies, system=system)
+        best = list(pl.last_classes) or [c for c in cands[:1] if c.ok]
+        seeds = [(c.gammas, c.theta) for c in best]
+        out = self._select(self._usable(best, A))
+        if not out and not seeds and straight is not None:
+            out = [straight]
+        return out, seeds
+
+    def _widen(self, A, B, base, seeds, offsets=EXIT_OFFSETS):
+        """Base options plus other exit angles of the same classes."""
+        if not seeds:
+            return base
+        bodies, system, clearance = self._system(A)
+        G = np.array([g for g, _ in seeds for _ in offsets])
+        T = [t + d for _, t in seeds for d in offsets]
+        fld = LineFrameField(bodies, A, B, system=system)
+        out = self._select(base + self._usable(self._planner._evaluate(fld, G, T), A))
+        if not out:
+            straight = self._option(np.array([A, B]), clearance, [], 0.0)
+            out = [straight] if straight is not None else []
+        return out
+
+    def _select(self, pool):
+        """Up to k options: the fastest of each class, then distinct others."""
         if not pool:
-            return [straight] if straight is not None else []
+            return []
+        pool = sorted(pool, key=lambda o: o.time)
         pool = [o for o in pool if o.time <= MAX_DETOUR * pool[0].time]
         out, rest, seen = [], [], set()
         for o in pool:
@@ -153,6 +190,11 @@ class MultiRobotPlanner:
             if all(o.word != p.word or _separation(o.path, p.path) >= 0.5 * self.D for p in out):
                 out.append(o)
         return sorted(out, key=lambda o: o.time)
+
+    def options(self, A, B):
+        """Up to k different paths A -> B, fastest first; [] if there is none."""
+        A, B = complex(A), complex(B)
+        return self._widen(A, B, *self._base(A, B))
 
     # -- fleet
     def _check_input(self, tasks):
@@ -177,12 +219,60 @@ class MultiRobotPlanner:
         bad = self._check_input(tasks)
         if bad:
             return FleetPlan(False, [], "invalid_input", bad)
-        options = [self.options(a, b) for a, b in tasks]
+        for a, b in tasks:                              # caches, before any fork
+            if self._planner._label(a) == self._planner._label(b):
+                self._system(a)
+                self._planner.homotopy_map(a)
+        if self.workers > 1 and len(tasks) > 1 \
+                and "fork" in multiprocessing.get_all_start_methods():
+            with multiprocessing.get_context("fork").Pool(min(self.workers, len(tasks)),
+                                                          _share, (self,)) as pool:
+                return self._plan(tasks, lambda name, args: pool.map(
+                    _call, [(name, a) for a in args], chunksize=1))
+        return self._plan(tasks, lambda name, args: [getattr(self, name)(*a) for a in args])
+
+    def _plan(self, tasks, run):
+        """run(name, [args, ...]): results of the method for each args."""
+        n = len(tasks)
+        base = run("_base", tasks)
+        options = [o for o, _ in base]
+        fixed = {r for r in range(n) if not base[r][1]}         # nothing to add
+        widened = set()
+
+        def widen(robots, offsets):
+            robots = [r for r in robots if r not in fixed]
+            new = run("_widen", [(*tasks[r], *base[r], offsets) for r in robots])
+            for r, o in zip(robots, new):
+                options[r] = o
+            widened.update(robots)
+
+        widen([r for r in range(n) if not options[r]], EXIT_OFFSETS)
         none = tuple(i for i, o in enumerate(options) if not o)
         if none:
             return FleetPlan(False, [], "no_path", none)
         deadline = time.monotonic() + self.time_limit
-        plan = self._search(options, deadline)
+
+        def quick():
+            return self._search(options, deadline, min(FIRST_NODES, self.max_nodes), False)
+
+        # the best path of each class first, then a few more for the robots in
+        # conflicts, then all candidates for everyone and the full search
+        plan = quick()
+        if not plan.ok:
+            widen(sorted(plan.stats["involved"]) or range(n), FEW_OFFSETS)
+            plan = quick()
+        if plan.ok:
+            late = [r for r in range(n) if r not in widened
+                    and plan.robots[r].t[-1] > options[r][0].time + LATE]
+            if set(late) - fixed:                       # worth another look, once
+                widen(late, FEW_OFFSETS)
+                new = quick()
+                if new.ok and new.stats["objective"] < plan.stats["objective"]:
+                    plan = new
+        else:
+            widen(range(n), EXIT_OFFSETS)
+            plan = self._search(options, deadline)
+        plan.stats["widened"] = tuple(sorted(widened))
         if plan.ok and self.joint:
             plan = self._refine(plan, tasks, deadline)
         return plan
@@ -276,28 +366,30 @@ class MultiRobotPlanner:
                                  stats=dict(objective=self._objective(chosen, times)))
         return None
 
-    def _search(self, options, deadline=np.inf):
+    def _search(self, options, deadline=np.inf, max_nodes=None, speed_pass=True):
         """Passes over the same search space, each up to max_nodes nodes: start
         delays only (careful, then greedy), then with speeds optimised where
         start delays cannot satisfy the orders."""
         self._cache, self._n_speed = {}, 0
-        passes = [(CAREFUL, False), (GREEDY, False)] + [(GREEDY, True)] * self.speed_opt
+        passes = [(CAREFUL, False), (GREEDY, False)] + [(GREEDY, True)] * (self.speed_opt and speed_pass)
         nodes, plan = 0, None
         for weights, speed in passes:
             if plan is not None and plan.reason == "no_schedule" and not speed:
                 continue                                # the space is exhausted already
             if plan is not None and plan.stats["hopeless"]:
                 break
-            plan = self._search_pass(options, weights, speed, deadline)
+            plan = self._search_pass(options, weights, speed, deadline, max_nodes=max_nodes)
             nodes += plan.stats["nodes"]
             if plan.ok:
                 break
         plan.stats.update(nodes=nodes, speed_nodes=self._n_speed)
         return plan
 
-    def _search_pass(self, options, weights, speed, deadline, decided=frozenset(), polish=True):
+    def _search_pass(self, options, weights, speed, deadline, decided=frozenset(), polish=True,
+                     max_nodes=None):
         """Best-first search over (option per robot, decided passing orders)."""
         n = len(options)
+        max_nodes = self.max_nodes if max_nodes is None else max_nodes
         count = itertools.count()
         branched, rejected, nodes = Counter(), 0, 0
         heap, seen = [], set()
@@ -315,14 +407,16 @@ class MultiRobotPlanner:
 
         def fail(reason, pair=None):
             hopeless = pair is not None
+            involved = set(pair or itertools.chain(*branched))
             if pair is None and branched:
                 pair = min(branched, key=lambda p: (-branched[p], p))
             return FleetPlan(False, [], reason, pair or (),
-                             stats=dict(nodes=nodes, rejected=rejected, hopeless=hopeless))
+                             stats=dict(nodes=nodes, rejected=rejected, hopeless=hopeless,
+                                        involved=involved))
 
         push((0,) * n, decided)
         while heap:
-            if nodes >= self.max_nodes or time.monotonic() > deadline:
+            if nodes >= max_nodes or time.monotonic() > deadline:
                 return fail("budget")
             nodes += 1
             _, _, _, choice, decided, (T, precs, conflicts) = heapq.heappop(heap)
@@ -352,15 +446,14 @@ class MultiRobotPlanner:
     def _variants(self, option, A, B, rng, n=8):
         """Options near `option`: other circulation magnitudes and exit angles,
         same signs and same homotopy class."""
-        fld = self._fields.get((A, B))
-        if fld is None or len(option.gammas) != len(fld.hole_idx):
+        bodies, system, _ = self._system(A)
+        if len(option.path) == 2:
             return []                                   # a straight segment
+        fld = LineFrameField(bodies, A, B, system=system)
         G = option.gammas * np.exp(rng.normal(0, 0.3, (n, len(option.gammas))))
         T = option.theta + rng.normal(0, 0.2, n)
-        clearance, hm = self._system(A)[2], self._planner.homotopy_map(A)
-        out = [self._option(c.path, clearance, c.gammas, c.theta, hm=hm)
-               for c in self._planner._evaluate(fld, G, T) if c.ok]
-        return [o for o in out if o is not None and o.word == option.word]
+        return [o for o in self._usable(self._planner._evaluate(fld, G, T), A)
+                if o.word == option.word]
 
     def _orders(self, chosen, times, skip):
         """Passing orders of a plan between all robots but `skip`."""
